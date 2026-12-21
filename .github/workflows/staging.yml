@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-staging:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
