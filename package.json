@@ -1,0 +1,1 @@
+{"name":"whiteboard","version":"0.1.0","type":"module","private":true,"scripts":{"build":"node build.mjs","test":"node --test"},"dependencies":{"fabric":"^7.0.0"},"devDependencies":{"esbuild":"^0.25.0","playwright":"^1.56.0"}}
