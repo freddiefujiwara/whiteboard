@@ -1,0 +1,1 @@
+window.BOARD_ENDPOINT="";
