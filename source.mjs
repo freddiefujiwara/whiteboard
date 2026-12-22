@@ -63,3 +63,33 @@ async function poll(){
 new ResizeObserver(fit).observe(root);fit();
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
 if(window.BOARD_ENDPOINT){linked=true;last=Date.now();poll();}else status.textContent='公開先が未設定です';
+
+// App versions are independent of board revisions; don't interrupt an open board.
+const update=document.getElementById('update-board');
+const buildVersion=doc=>doc.querySelector('meta[name="whiteboard-build"]')?.content;
+const currentBuild=buildVersion(document), validBuild=value=>/^[a-f0-9]{20}$/.test(value??'');
+const VERSION_INTERVAL_MS=60_000;
+let lastVersionCheck=-Infinity,checkingVersion=false;
+async function checkVersion(){
+ if(!validBuild(currentBuild)||!update.hidden||checkingVersion||document.hidden||performance.now()-lastVersionCheck<5_000)return;
+ checkingVersion=true;lastVersionCheck=performance.now();
+ try{
+  const url=new URL('.',location.href);
+  url.searchParams.set('wb_check',String(Date.now()));
+  const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(!response.ok)return;
+  const newest=buildVersion(new DOMParser().parseFromString(await response.text(),'text/html'));
+  if(validBuild(newest)&&newest!==currentBuild)update.hidden=false;
+ }catch{}finally{checkingVersion=false;}
+}
+update.addEventListener('click',()=>{
+ const next=new URL(location.href);
+ next.searchParams.set('v',String(Date.now()));
+ location.replace(next.href);
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVersion();});
+if(validBuild(currentBuild)){
+ checkVersion();
+ const versionTimer=setInterval(checkVersion,VERSION_INTERVAL_MS);
+ window.addEventListener('pagehide',event=>{if(!event.persisted)clearInterval(versionTimer);});
+}

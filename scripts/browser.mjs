@@ -4,13 +4,19 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import assert from 'node:assert/strict';
 const scene=JSON.parse(readFileSync('board.json','utf8'));
-let rev='1', total=0,unchanged=0;
+let rev='1', total=0,unchanged=0,versionChecks=0,nextVersion='';
+const html=readFileSync('dist/index.html','utf8'), originalVersion=html.match(/name="whiteboard-build" content="([a-f0-9]{20})"/)[1];
+assert.ok(html.includes('app.js?v='+originalVersion)&&html.includes('config.js?v='+originalVersion));
 const srv=createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost');
  if(u.pathname==='/gas'){
    total++;
    const same=u.searchParams.get('after')===rev;if(same)unchanged++;
    res.setHeader('content-type','application/json');res.end(JSON.stringify(same?{ok:true,rev,unchanged:true}:{ok:true,rev,board:scene}));return;
+ }
+ if(u.pathname==='/'){
+   if(u.searchParams.has('wb_check'))versionChecks++;
+   res.setHeader('content-type','text/html');res.end(nextVersion?html.replaceAll(originalVersion,nextVersion):html);return;
  }
  if(u.pathname==='/config.js'){res.setHeader('content-type','text/javascript');res.end("window.BOARD_ENDPOINT='/gas';");return;}
  const f={'/':['index.html','text/html'],'/app.js':['app.js','text/javascript']}[u.pathname];
@@ -22,6 +28,7 @@ const b=await chromium.launch({executablePath:process.env.PW_CHROMIUM_EXECUTABLE
 try {
  const desk=await b.newPage({viewport:{width:1280,height:760}}),phone=await b.newPage({viewport:{width:390,height:844},deviceScaleFactor:2,isMobile:true});
  const base='http://127.0.0.1:'+srv.address().port;
+ await desk.clock.install();
  await Promise.all([desk.goto(base),phone.goto(base)]);
  for(const p of [desk,phone])await p.waitForFunction(()=>document.body.dataset.revision==='1');
  const readTiming=p=>p.evaluate(()=>({
@@ -52,5 +59,14 @@ try {
  await new Promise(r=>setTimeout(r,900));
  assert.ok(unchanged>0);
  assert.deepEqual(await readTiming(desk),lastMetrics,'unchanged responses must not replace timings');
- console.log(JSON.stringify({samplesMs:samples,requests:total,unchanged}));
+ assert.ok(versionChecks>=2);
+ assert.equal(await desk.locator('#update-board').isVisible(),false);
+ nextVersion=originalVersion==='a'.repeat(20)?'b'.repeat(20):'a'.repeat(20);
+ await desk.clock.fastForward(61_000);
+ await desk.locator('#update-board').waitFor({state:'visible'});
+ assert.equal(await desk.locator('meta[name="whiteboard-build"]').getAttribute('content'),originalVersion,'must not reload automatically');
+ await Promise.all([desk.waitForURL(/\?v=\d+/),desk.locator('#update-board').click()]);
+ assert.equal(await desk.locator('meta[name="whiteboard-build"]').getAttribute('content'),nextVersion);
+ assert.equal(await desk.locator('#update-board').isVisible(),false);
+ console.log(JSON.stringify({samplesMs:samples,requests:total,unchanged,versionChecks}));
 }finally{await b.close();srv.close();}
