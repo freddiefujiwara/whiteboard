@@ -10,7 +10,8 @@ if(!endpoint){
 }
 if(endpoint&&!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(endpoint))throw Error('expected an Apps Script deployment URL');
 // Publish a new marker for HTML, configuration, or JavaScript changes.
-const config='window.BOARD_ENDPOINT='+JSON.stringify(endpoint||'')+';\n';
+const clientId=process.env.GOOGLE_CLIENT_ID||'728154182351-5ribj1diqcp8jpfo3rnqk9rei1aka98t.apps.googleusercontent.com';
+const config='window.BOARD_ENDPOINT='+JSON.stringify(endpoint||'')+';window.GOOGLE_CLIENT_ID='+JSON.stringify(clientId)+';\n';
 const html=await readFile('index.html','utf8');
 const {outputFiles:[bundle]}=await build({entryPoints:['source.mjs'],outfile:out+'/app.js',bundle:true,minify:true,platform:'browser',format:'iife',target:'es2022',write:false});
 const version=createHash('sha256').update(html).update(config).update(bundle.contents).digest('hex').slice(0,20);
