@@ -17,4 +17,7 @@ test('viewer polls for a new revision and never carries the write key',()=>{
  assert.doesNotMatch(source+html+config,/BOARD_WRITE_KEY/);
  assert.match(html,/id="board"/);
  assert.match(html,/id="status"/);
+ assert.doesNotMatch(html,/copy-text|文字をコピー/);
+ assert.match(html,/id="text-layer"/);
+ assert.match(html,/\.wb-text\{[^}]*color:transparent[^}]*user-select:text[^}]*-webkit-touch-callout:default/);
 });

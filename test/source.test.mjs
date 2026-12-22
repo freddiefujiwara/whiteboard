@@ -12,10 +12,14 @@ const flush=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
 
 function makeEnv(opts={}){
  const els={};
- const el=id=>els[id]??={id,hidden:id!=='stage',textContent:'',clientWidth:1200,clientHeight:675,
+ const el=id=>els[id]??={id,hidden:id!=='stage',textContent:'',clientWidth:1200,clientHeight:675,children:[],style:{},
+  appendChild(c){this.children.push(c);},replaceChildren(...c){this.children=c;},
   listeners:{},addEventListener(e,f){this.listeners[e]=f;}};
  const docListeners=[];
- const document={hidden:false,body:{dataset:{}},
+ const document={hidden:false,body:{dataset:{},appendChild:el=>{env.appended=el;}},
+  createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',
+   appendChild(c){this.children.push(c);},replaceChildren(...c){this.children=c;}}),
+  execCommand:opts.execCopy||(()=>true),
   getElementById:el,
   addEventListener:(e,f)=>docListeners.push([e,f]),
   querySelector:()=>opts.build?{content:opts.build}:null};
@@ -25,7 +29,7 @@ function makeEnv(opts={}){
  const fetches=[];
  const env={
   document,
-  window:{BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/exec',GOOGLE_CLIENT_ID:opts.clientId??'cid',
+  window:{BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/exec',GOOGLE_CLIENT_ID:opts.clientId??'cid',navigator:opts.navigator,
    listeners:{},addEventListener(e,f){this.listeners[e]=f;}},
   location:{hash:opts.hash||'',href:opts.href||'https://example.invalid/whiteboard/',pathname:'/whiteboard/',search:'',
    reloads:0,reload(){this.reloads++;},replaced:null,replace(u){this.replaced=u;}},
@@ -316,4 +320,29 @@ test('timing uses session view token on sse and no-ops without session',async()=
  assert.ok(bodies.some(b=>b.includes('render_timing')&&b.includes('"key":"vt"')));
  const env2=makeEnv({endpoint:'',clientId:''});
  const app2=createApp(env2);app2.reportTiming('1',0,1,2);
+});
+
+test('transparent text layer: selectable text over drawing, scaled on fit, replaced on redraw',async()=>{
+ const env=makeEnv({endpoint:'',clientId:''});
+ const app=createApp(env);
+ app.layoutTextLayer();
+ await app.draw({schema:1,demo:true,objects:[
+  {id:'a',type:'text',x:40,y:20,w:400,h:26,color:'#111111',text:'一目'},
+  {id:'r',type:'rect',x:0,y:60,w:100,h:20,color:'#dbeafe'},
+  {id:'e',type:'text',x:0,y:90,w:100,h:20,color:'#111111',text:''},
+  {id:'b',type:'text',x:40,y:120,w:400,h:18,color:'#333333',text:'二目'}]});
+ const layer=env.els['text-layer'];
+ assert.deepEqual(layer.children.map(c=>[c.className,c.textContent]),[['wb-text','一目'],['wb-text','二目']]);
+ assert.equal(layer.children[0].style.left,'40px');
+ assert.equal(layer.children[0].style.top,'20px');
+ assert.equal(layer.children[0].style.width,'400px');
+ assert.equal(layer.children[0].style.fontSize,'26px');
+ // Phone-size stage: contain-fit scale 0.5 with vertical letterbox offset.
+ env.els.stage.clientWidth=600;env.els.stage.clientHeight=675;app.fit();
+ assert.equal(layer.children[0].style.left,'20px');
+ assert.equal(layer.children[0].style.top,'178.75px');
+ assert.equal(layer.children[0].style.width,'200px');
+ assert.equal(layer.children[0].style.fontSize,'13px');
+ await app.draw({schema:1,demo:true,objects:[{id:'r',type:'rect',x:0,y:0,w:10,h:10,color:'#dbeafe'}]});
+ assert.deepEqual(layer.children,[]);
 });
