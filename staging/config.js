@@ -1,1 +1,1 @@
-window.BOARD_ENDPOINT="https://script.google.com/macros/s/AKfycbxiOw5ZAhEyd_gjIEIUE6bwkodt6WGzlqTgUPhgypcTcaCqxvskoxzryXuPiaBsOASW/exec";
+window.BOARD_ENDPOINT="https://script.google.com/macros/s/AKfycbxiOw5ZAhEyd_gjIEIUE6bwkodt6WGzlqTgUPhgypcTcaCqxvskoxzryXuPiaBsOASW/exec";window.GOOGLE_CLIENT_ID="728154182351-5ribj1diqcp8jpfo3rnqk9rei1aka98t.apps.googleusercontent.com";
