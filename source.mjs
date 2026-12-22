@@ -1,7 +1,9 @@
 import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
+import PptxGenJS from 'pptxgenjs';
+import {saveBoardAsPptx} from './pptx.mjs';
 const root=document.getElementById('stage'), status=document.getElementById('status'), WIDTH=1200,HEIGHT=675;
 const canvas=new StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
-let rev='', linked=false, last=0, inFlight=0, timer, errors=0;
+let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 let old=new Map();
 const imageElements=new Map();
 // The key stays in this tab's memory; normal viewers never send telemetry.
@@ -48,7 +50,7 @@ async function draw(scene){
  const list=await Promise.all(scene.objects.map(async o=>{
   const sig=JSON.stringify(o),saved=old.get(o.id);return [o.id,saved?.sig===sig?saved:{sig,obj:await element(o)}];
  }));
- canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);canvas.renderAll();
+ currentBoard=scene;canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);canvas.renderAll();
 }
 function delay(){return errors>2?2000:500;}
 async function poll(){
@@ -85,7 +87,7 @@ async function onCredential(resp){
   const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'auth',credential:resp.credential})});
   const j=await r.json();
   if(!j.ok)throw Error();
-  document.getElementById('login').hidden=true;document.getElementById('logout').hidden=false;
+  document.getElementById('login').hidden=true;document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;
   realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{} linked=true; last=Date.now();
   connectSse(); poll();
  }catch{status.textContent='ログインできませんでした';}
@@ -117,9 +119,9 @@ const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
 if(magicToken&&window.BOARD_ENDPOINT){
  status.textContent='ログイン確認中';
  fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
-  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();document.getElementById('logout').hidden=false;connectSse();poll();})
+  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;connectSse();poll();})
   .catch(()=>startLogin());
-}else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();document.getElementById('logout').hidden=false;connectSse();poll();}
+}else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;connectSse();poll();}
 else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
 
 // App versions are independent of board revisions; don't interrupt an open board.
@@ -153,3 +155,9 @@ if(validBuild(currentBuild)){
 }
 
 document.getElementById('logout').addEventListener('click',()=>{try{google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
+
+document.getElementById('pptx-save').addEventListener('click',async()=>{
+ if(!currentBoard){status.textContent='保存できる図がまだありません';return;}
+ try{await saveBoardAsPptx(currentBoard,PptxGenJS);status.textContent='PowerPoint形式で保存しました';}
+ catch{status.textContent='PowerPoint形式で保存できませんでした';}
+});
