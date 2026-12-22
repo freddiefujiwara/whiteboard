@@ -1,7 +1,7 @@
 import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 const root=document.getElementById('stage'), status=document.getElementById('status'), WIDTH=1200,HEIGHT=675;
 const canvas=new StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
-let rev='', linked=false, last=0, running=false, timer, errors=0;
+let rev='', linked=false, last=0, inFlight=0, timer, errors=0;
 let old=new Map();
 const imageElements=new Map();
 // The key stays in this tab's memory; normal viewers never send telemetry.
@@ -49,9 +49,9 @@ async function draw(scene){
  }));
  canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);canvas.renderAll();
 }
-function delay(){return errors?Math.min(8000,1000*2**(errors-1)):Date.now()-last<60e3?700:1800;}
+function delay(){return errors>2?2000:500;}
 async function poll(){
- if(running||document.hidden||!linked)return;running=true;clearTimeout(timer);const start=performance.now();
+ if(document.hidden||!linked||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
  try{
   const u=new URL(window.BOARD_ENDPOINT,location.href);if(!['https:','http:'].includes(u.protocol))throw Error();
   if(rev)u.searchParams.set('after',rev);u.searchParams.set('_',String(Date.now()));
@@ -59,7 +59,7 @@ async function poll(){
   const res=await fetch(u,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000)}),j=await res.json();
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
-  if(j.board&&j.rev!==rev){
+  if(j.board&&Number(j.rev)>Number(rev||0)){
    const hadRevision=rev!=='';
    await draw(j.board);
    const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
@@ -74,7 +74,7 @@ async function poll(){
   }
   errors=0;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');
  }catch{errors++;status.textContent='接続を再確認中';}
- finally{running=false;if(!document.hidden)timer=setTimeout(poll,Math.max(100,delay()-(performance.now()-start)));}
+ finally{inFlight--;}
 }
 new ResizeObserver(fit).observe(root);fit();
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});

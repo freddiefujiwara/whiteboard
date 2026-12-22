@@ -13,8 +13,7 @@ test('dummy board fixture is a synthetic scene the viewer accepts',()=>{
 });
 test('viewer polls for a new revision and never carries the write key',()=>{
  assert.match(source,/after/);
- assert.match(source,/700/);
- assert.match(source,/1800/);
+ assert.match(source,/500/);
  assert.doesNotMatch(source+html+config,/BOARD_WRITE_KEY/);
  assert.match(html,/id="board"/);
  assert.match(html,/id="status"/);
