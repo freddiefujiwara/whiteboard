@@ -9,6 +9,9 @@ const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundC
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
+const IMAGE_DATA_URI=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+const MAX_IMAGE_DATA_URI_LENGTH=120000;
+const MAX_CACHED_IMAGES=24;
 // The key stays in this tab's memory; normal viewers never send telemetry.
 const fragment=new URLSearchParams(location.hash.slice(1));
 const timingCandidate=fragment.get('measure');
@@ -40,6 +43,13 @@ function fit(){
  canvas.setDimensions({width:w,height:h});
  canvas.setViewportTransform([r,0,0,r,view.ox,view.oy]);canvas.renderAll();layoutTextLayer();
 }
+function validateImageSource(src){
+ if(typeof src!=='string'||!IMAGE_DATA_URI.test(src)||src.length>MAX_IMAGE_DATA_URI_LENGTH)throw Error('invalid image');
+}
+function cacheDecodedImage(src,image){
+ if(imageElements.size>=MAX_CACHED_IMAGES)imageElements.delete(imageElements.keys().next().value);
+ imageElements.set(src,image);
+}
 async function element(o){
  const common={left:o.x,top:o.y,originX:'left',originY:'top',objectCaching:false,selectable:false,evented:false,fill:o.color};
  switch(o.type){
@@ -47,9 +57,15 @@ async function element(o){
   case 'text':return new env.Textbox(o.text,{...common,width:o.w,fontSize:o.h,fontFamily:'Arial, sans-serif',fontWeight:'600'});
   case 'line':return new env.Line([o.x,o.y,o.x+o.w,o.y+o.h],{stroke:o.color,strokeWidth:4,selectable:false,evented:false});
   case 'image': {
-    if(typeof o.src!=='string'||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(o.src)||o.src.length>120000)throw Error('invalid image');
-    if(!imageElements.has(o.src)){const im=new Image();im.src=o.src;await im.decode();if(imageElements.size>=24)imageElements.delete(imageElements.keys().next().value);imageElements.set(o.src,im);}
-    const im=imageElements.get(o.src);return new env.FabricImage(im,{...common,scaleX:o.w/im.naturalWidth,scaleY:o.h/im.naturalHeight});
+    validateImageSource(o.src);
+    if(!imageElements.has(o.src)){
+      const image=new Image();
+      image.src=o.src;
+      await image.decode();
+      cacheDecodedImage(o.src,image);
+    }
+    const image=imageElements.get(o.src);
+    return new env.FabricImage(image,{...common,scaleX:o.w/image.naturalWidth,scaleY:o.h/image.naturalHeight});
   }
   default:throw Error('unknown object');
  }
