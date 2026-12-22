@@ -399,8 +399,16 @@ try {
     checkAspect(await aspect(1280, 800));
   });
 
-  await check('接続が切れたときに再接続表示になる', async () => {
+  await check('予備取得に失敗してもSSE接続中の表示は維持する', async () => {
     state.pollFails = true;
+    const polls = state.counts.poll;
+    await page.waitForResponse(response => response.url() === base + 'gas' && response.status() === 500);
+    assert.ok(state.counts.poll > polls);
+    await statusIs(page, '接続中 · 最新の図を表示');
+  });
+
+  await check('両方の接続が切れたときに再接続表示になる', async () => {
+    await page.evaluate(() => window.__esList.at(-1).onerror());
     await statusIs(page, '接続を再確認中');
   });
 
