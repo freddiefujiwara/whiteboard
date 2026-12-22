@@ -20,6 +20,7 @@ jobs:
         node-version: '24'
     - run: npm ci
     - run: npm test
+    - run: npm run coverage
     - name: Build production
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
