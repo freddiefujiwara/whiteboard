@@ -24,9 +24,9 @@ function reportTiming(revision,requested,received,rendered){
   headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
 }
 function fit(){
- const ratio=Math.max(.05,Math.min(root.clientWidth/WIDTH,root.clientHeight/HEIGHT));
- canvas.setDimensions({width:Math.round(WIDTH*ratio),height:Math.round(HEIGHT*ratio)});
- canvas.setViewportTransform([ratio,0,0,ratio,0,0]);canvas.renderAll();
+ const w=root.clientWidth,h=root.clientHeight;
+ canvas.setDimensions({width:w,height:h});
+ canvas.setViewportTransform([w/WIDTH,0,0,h/HEIGHT,0,0]);canvas.renderAll();
 }
 async function element(o){
  const common={left:o.x,top:o.y,originX:'left',originY:'top',objectCaching:false,selectable:false,evented:false,fill:o.color};
