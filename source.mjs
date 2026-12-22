@@ -24,7 +24,7 @@ function reportTiming(revision,requested,received,rendered){
   headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
 }
 function fit(){
- const ratio=Math.max(.05,Math.min((root.clientWidth-12)/WIDTH,(root.clientHeight-12)/HEIGHT));
+ const ratio=Math.max(.05,Math.min(root.clientWidth/WIDTH,root.clientHeight/HEIGHT));
  canvas.setDimensions({width:Math.round(WIDTH*ratio),height:Math.round(HEIGHT*ratio)});
  canvas.setViewportTransform([ratio,0,0,ratio,0,0]);canvas.renderAll();
 }
@@ -84,7 +84,7 @@ async function onCredential(resp){
   const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'auth',credential:resp.credential})});
   const j=await r.json();
   if(!j.ok)throw Error();
-  document.getElementById('login').hidden=true;
+  document.getElementById('login').hidden=true;document.getElementById('logout').hidden=false;
   realtime=j; linked=true; last=Date.now();
   connectSse(); poll();
  }catch{status.textContent='ログインできませんでした';}
@@ -142,3 +142,5 @@ if(validBuild(currentBuild)){
  const versionTimer=setInterval(checkVersion,VERSION_INTERVAL_MS);
  window.addEventListener('pagehide',event=>{if(!event.persisted)clearInterval(versionTimer);});
 }
+
+document.getElementById('logout').addEventListener('click',()=>{try{google.accounts.id.disableAutoSelect();}catch{}location.reload();});
