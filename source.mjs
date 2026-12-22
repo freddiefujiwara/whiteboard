@@ -1,5 +1,5 @@
 import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
-const root=document.getElementById('stage'), status=document.getElementById('status'), WIDTH=1200,HEIGHT=675;
+const root=document.getElementById('stage'), status=document.getElementById('status'), timing=document.getElementById('timing'), WIDTH=1200,HEIGHT=675;
 const canvas=new StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, running=false, timer, errors=0;
 let old=new Map();
@@ -36,9 +36,26 @@ async function poll(){
  try{
   const u=new URL(window.BOARD_ENDPOINT,location.href);if(!['https:','http:'].includes(u.protocol))throw Error();
   if(rev)u.searchParams.set('after',rev);u.searchParams.set('_',String(Date.now()));
+  const requested=performance.now();
   const res=await fetch(u,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000)}),j=await res.json();
+  const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
-  if(j.board&&j.rev!==rev){await draw(j.board);rev=j.rev;last=Date.now();document.body.dataset.revision=rev;document.body.dataset.receivedMs=String(Math.round(performance.now()-start));}
+  if(j.board&&j.rev!==rev){
+   await draw(j.board);
+   const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
+   rev=j.rev;last=Date.now();
+   data.receivedMs=String(Math.round(drawn-start)); // Preserve the existing total measurement.
+   data.receivedAtMs=String(Math.round(performance.timeOrigin+received));
+   data.renderedAtMs=String(Math.round(performance.timeOrigin+drawn));
+   data.requestToReceiveMs=fetchMs.toFixed(1);
+   data.receiveToDrawMs=drawMs.toFixed(1);
+   const time=(ms)=>{
+    const d=new Date(Math.round(performance.timeOrigin+ms)), pad=(n,len=2)=>String(n).padStart(len,'0');
+    return [d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>pad(n)).join(':')+'.'+pad(d.getMilliseconds(),3);
+   };
+   timing.textContent='受信 '+time(received)+' ／ 描画 '+time(drawn);
+   data.revision=rev;
+  }
   errors=0;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');
  }catch{errors++;status.textContent='接続を再確認中';}
  finally{running=false;if(!document.hidden)timer=setTimeout(poll,Math.max(100,delay()-(performance.now()-start)));}

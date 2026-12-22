@@ -24,6 +24,20 @@ try {
  const base='http://127.0.0.1:'+srv.address().port;
  await Promise.all([desk.goto(base),phone.goto(base)]);
  for(const p of [desk,phone])await p.waitForFunction(()=>document.body.dataset.revision==='1');
+ const readTiming=p=>p.evaluate(()=>({
+   label:document.querySelector('#timing').textContent,
+   received:Number(document.body.dataset.receivedAtMs),
+   rendered:Number(document.body.dataset.renderedAtMs),
+   fetchMs:Number(document.body.dataset.requestToReceiveMs),
+   drawMs:Number(document.body.dataset.receiveToDrawMs),
+ }));
+ for(const p of [desk,phone]){
+   const metrics=await readTiming(p);
+   assert.match(metrics.label,/^受信 \d{2}:\d{2}:\d{2}\.\d{3} ／ 描画 \d{2}:\d{2}:\d{2}\.\d{3}$/);
+   assert.ok(metrics.received>0&&metrics.rendered>=metrics.received);
+   assert.ok(Number.isFinite(metrics.fetchMs)&&metrics.fetchMs>=0);
+   assert.ok(Number.isFinite(metrics.drawMs)&&metrics.drawMs>=0);
+ }
  const before=await desk.locator('#board').evaluate(c=>c.toDataURL());
  const samples=[];
  for(let i=2;i<=6;i++){
@@ -34,7 +48,9 @@ try {
  }
  assert.notEqual(await desk.locator('#board').evaluate(c=>c.toDataURL()),before);
  assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+ const lastMetrics=await readTiming(desk);
  await new Promise(r=>setTimeout(r,900));
  assert.ok(unchanged>0);
+ assert.deepEqual(await readTiming(desk),lastMetrics,'unchanged responses must not replace timings');
  console.log(JSON.stringify({samplesMs:samples,requests:total,unchanged}));
 }finally{await b.close();srv.close();}
