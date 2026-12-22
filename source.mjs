@@ -4,10 +4,10 @@ import {saveBoardAsPptx} from './pptx.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
-const root=document.getElementById('stage'), status=document.getElementById('status'), WIDTH=1200,HEIGHT=675;
+const root=document.getElementById('stage'), status=document.getElementById('status'), textLayer=document.getElementById('text-layer'), WIDTH=1200,HEIGHT=675;
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
-let old=new Map();
+let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
 // The key stays in this tab's memory; normal viewers never send telemetry.
 const fragment=new URLSearchParams(location.hash.slice(1));
@@ -27,11 +27,18 @@ function reportTiming(revision,requested,received,rendered){
  fetch(window.BOARD_ENDPOINT,{method:'POST',mode:'no-cors',credentials:'omit',
   headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
 }
+function layoutTextLayer(){
+ for(const {el,o} of textEls){
+  el.style.left=`${view.ox+o.x*view.r}px`;el.style.top=`${view.oy+o.y*view.r}px`;
+  el.style.width=`${o.w*view.r}px`;el.style.fontSize=`${o.h*view.r}px`;
+ }
+}
 function fit(){
  const w=root.clientWidth,h=root.clientHeight;
  const r=Math.min(w/WIDTH,h/HEIGHT);
+ view={r,ox:(w-WIDTH*r)/2,oy:(h-HEIGHT*r)/2};
  canvas.setDimensions({width:w,height:h});
- canvas.setViewportTransform([r,0,0,r,(w-WIDTH*r)/2,(h-HEIGHT*r)/2]);canvas.renderAll();
+ canvas.setViewportTransform([r,0,0,r,view.ox,view.oy]);canvas.renderAll();layoutTextLayer();
 }
 async function element(o){
  const common={left:o.x,top:o.y,originX:'left',originY:'top',objectCaching:false,selectable:false,evented:false,fill:o.color};
@@ -53,6 +60,10 @@ async function draw(scene){
   const sig=JSON.stringify(o),saved=old.get(o.id);return [o.id,saved?.sig===sig?saved:{sig,obj:await element(o)}];
  }));
  currentBoard=scene;canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);canvas.renderAll();
+ textEls=scene.objects.filter(o=>o.type==='text'&&o.text).map(o=>{
+  const el=document.createElement('div');el.className='wb-text';el.textContent=o.text;return {el,o};
+ });
+ textLayer.replaceChildren(...textEls.map(t=>t.el));layoutTextLayer();
 }
 function delay(){return errors>2?2000:500;}
 async function poll(){
@@ -83,7 +94,7 @@ async function poll(){
 
 let realtime=null;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('copy-text').hidden=false;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;
 }
 async function onCredential(resp){
  status.textContent='ログイン確認中';
@@ -159,33 +170,12 @@ if(validBuild(currentBuild)){
 
 document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
 
-// Copy the board text in object order. A transparent selectable layer would
-// have to track the canvas fit transform and SSE redraws, so a banner button
-// is the minimal change that leaves rendering untouched.
-async function copyText(){
- if(!currentBoard){status.textContent='コピーできる文字がまだありません';return;}
- const text=currentBoard.objects.filter(o=>o.type==='text').map(o=>o.text).filter(Boolean).join('\n');
- if(!text){status.textContent='コピーできる文字がありません';return;}
- try{await window.navigator.clipboard.writeText(text);status.textContent='文字をコピーしました';return;}catch{}
- // Fallback for browsers without the async clipboard API (older mobile Safari).
- try{
-  const ta=document.createElement('textarea');
-  try{
-   ta.value=text;ta.readOnly=true;
-   ta.style.position='fixed';ta.style.opacity='0';ta.style.fontSize='16px';
-   document.body.appendChild(ta);ta.select();ta.setSelectionRange(0,text.length);
-   if(!document.execCommand('copy'))throw Error();
-  }finally{ta.remove();}
-  status.textContent='文字をコピーしました';
- }catch{status.textContent='文字をコピーできませんでした';}
-}
-document.getElementById('copy-text').addEventListener('click',copyText);
 document.getElementById('pptx-save').addEventListener('click',async()=>{
  if(!currentBoard){status.textContent='保存できる図がまだありません';return;}
  try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='PowerPoint形式で保存しました';}
  catch{status.textContent='PowerPoint形式で保存できませんでした';}
 });
-return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,copyText,
+return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,
  getState:()=>({rev,linked,errors,currentBoard,last,inFlight})};
 }
 
