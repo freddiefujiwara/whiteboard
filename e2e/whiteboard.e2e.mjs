@@ -50,6 +50,13 @@ const server = createServer((req, res) => {
           res.end(JSON.stringify(state.magicOk
             ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token'}
             : {ok: false}));
+        } else if (j.action === 'read_view') {
+          state.counts.poll++;
+          if (j.token !== 'dummy-view-token') { res.end(JSON.stringify({ok: false})); return; }
+          if (state.pollFails) { res.statusCode = 500; res.end('{}'); return; }
+          res.end(JSON.stringify(state.noBoard
+            ? {ok: true, rev: '0'}
+            : {ok: true, rev: String(state.rev), board: state.board}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
           res.end(JSON.stringify({ok: true}));
@@ -57,12 +64,8 @@ const server = createServer((req, res) => {
       });
       return;
     }
-    state.counts.poll++;
-    if (state.pollFails) { res.statusCode = 500; res.end('{}'); return; }
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify(state.noBoard
-      ? {ok: true, rev: '0'}
-      : {ok: true, rev: String(state.rev), board: state.board}));
+    res.end(JSON.stringify({ok: false, error: 'login required'}));
     return;
   }
   if (url.pathname === '/config.js') {
@@ -396,8 +399,16 @@ try {
     checkAspect(await aspect(1280, 800));
   });
 
-  await check('接続が切れたときに再接続表示になる', async () => {
+  await check('予備取得に失敗してもSSE接続中の表示は維持する', async () => {
     state.pollFails = true;
+    const polls = state.counts.poll;
+    await page.waitForResponse(response => response.url() === base + 'gas' && response.status() === 500);
+    assert.ok(state.counts.poll > polls);
+    await statusIs(page, '接続中 · 最新の図を表示');
+  });
+
+  await check('両方の接続が切れたときに再接続表示になる', async () => {
+    await page.evaluate(() => window.__esList.at(-1).onerror());
     await statusIs(page, '接続を再確認中');
   });
 
