@@ -85,7 +85,7 @@ async function onCredential(resp){
   const j=await r.json();
   if(!j.ok)throw Error();
   document.getElementById('login').hidden=true;document.getElementById('logout').hidden=false;
-  realtime=j; linked=true; last=Date.now();
+  realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{} linked=true; last=Date.now();
   connectSse(); poll();
  }catch{status.textContent='ログインできませんでした';}
 }
@@ -111,13 +111,15 @@ function startLogin(){
 }
 new ResizeObserver(fit).observe(root);fit();
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
+let saved=null;try{saved=JSON.parse(localStorage.getItem('wb-session')||'null');}catch{}
 const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
 if(magicToken&&window.BOARD_ENDPOINT){
  status.textContent='ログイン確認中';
  fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
-  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;linked=true;last=Date.now();document.getElementById('logout').hidden=false;connectSse();poll();})
+  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();document.getElementById('logout').hidden=false;connectSse();poll();})
   .catch(()=>startLogin());
-}else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
+}else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();document.getElementById('logout').hidden=false;connectSse();poll();}
+else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
 
 // App versions are independent of board revisions; don't interrupt an open board.
 const update=document.getElementById('update-board');
@@ -149,4 +151,4 @@ if(validBuild(currentBuild)){
  window.addEventListener('pagehide',event=>{if(!event.persisted)clearInterval(versionTimer);});
 }
 
-document.getElementById('logout').addEventListener('click',()=>{try{google.accounts.id.disableAutoSelect();}catch{}location.reload();});
+document.getElementById('logout').addEventListener('click',()=>{try{google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
