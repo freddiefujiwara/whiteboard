@@ -76,9 +76,42 @@ async function poll(){
  }catch{errors++;status.textContent='接続を再確認中';}
  finally{inFlight--;}
 }
+
+let realtime=null;
+async function onCredential(resp){
+ status.textContent='ログイン確認中';
+ try{
+  const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'auth',credential:resp.credential})});
+  const j=await r.json();
+  if(!j.ok)throw Error();
+  document.getElementById('login').hidden=true;
+  realtime=j; linked=true; last=Date.now();
+  connectSse(); poll();
+ }catch{status.textContent='ログインできませんでした';}
+}
+function connectSse(){
+ if(!realtime?.endpoint)return;
+ const u=new URL(realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
+ u.searchParams.set('t',realtime.viewToken);
+ const es=new EventSource(u);
+ es.onmessage=async ev=>{
+  try{const j=JSON.parse(ev.data);
+   if(j.board&&Number(j.rev)>Number(rev||0)){await draw(j.board);rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中 · 最新の図を表示';}
+  }catch{}
+ };
+ es.onerror=()=>{es.close();setTimeout(connectSse,3000);};
+}
+function startLogin(){
+ const box=document.getElementById('login'); box.hidden=false;
+ status.textContent='ログインが必要です';
+ const init=()=>{google.accounts.id.initialize({client_id:window.GOOGLE_CLIENT_ID,callback:onCredential});
+  google.accounts.id.renderButton(document.getElementById('gbtn'),{theme:'outline',size:'large'});
+  google.accounts.id.prompt();};
+ if(window.google?.accounts?.id)init(); else setTimeout(startLogin,300);
+}
 new ResizeObserver(fit).observe(root);fit();
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
-if(window.BOARD_ENDPOINT){linked=true;last=Date.now();poll();}else status.textContent='公開先が未設定です';
+if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
 
 // App versions are independent of board revisions; don't interrupt an open board.
 const update=document.getElementById('update-board');
