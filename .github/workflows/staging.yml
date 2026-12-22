@@ -22,6 +22,8 @@ jobs:
     - run: npm ci
     - run: npm test
     - run: npm run coverage
+    - run: npx playwright install --with-deps chromium
+    - run: npm run test:e2e
     - name: Build staging variant
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
