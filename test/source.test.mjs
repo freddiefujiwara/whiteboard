@@ -178,6 +178,37 @@ test('poll branches: hidden, errors, unchanged, timing report',async()=>{
  env.document.hidden=true;vis();
 });
 
+test('authenticated fallback does not hide a healthy realtime connection',async()=>{
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ let fail=true;
+ env.fetch=async(url,o)=>{
+  const body=JSON.parse(o.body);
+  if(body.action==='render_timing')return {ok:true};
+  env.fetches.push([String(url),o,body]);
+  return {ok:true,json:async()=>fail?{ok:false,error:'login required'}:{ok:true,rev:'6',board}};
+ };
+ const app=createApp(env);await flush();
+ assert.equal(env.els.status.textContent,'接続を再確認中');
+ env.es.onopen();
+ assert.equal(env.els.status.textContent,'接続中 · 初回取得中');
+ await env.es.onmessage({data:JSON.stringify({rev:'5',board})});
+ await app.poll();
+ assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ assert.equal(app.getState().rev,'5');
+ const [url,options,body]=env.fetches.at(-1);
+ assert.equal(url,'https://example.invalid/exec');
+ assert.equal(options.method,'POST');
+ assert.deepEqual(body,{action:'read_view',token:'vt',after:'5'});
+ env.es.onerror();
+ await app.poll();
+ assert.equal(env.els.status.textContent,'接続を再確認中');
+ assert.equal(app.getState().rev,'5');
+ fail=false;await app.poll();
+ assert.equal(app.getState().rev,'6');
+ assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ env.es.onopen();
+ assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+});
 test('poll rejects non-http endpoint and timing fetch failure is swallowed',async()=>{
  const key='b'.repeat(40);
  const env=makeEnv({hash:'#measure='+key,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});

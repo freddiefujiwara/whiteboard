@@ -86,9 +86,10 @@ async function poll(){
  if(document.hidden||!linked||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
  try{
   const u=new URL(window.BOARD_ENDPOINT,location.href);if(!['https:','http:'].includes(u.protocol))throw Error();
-  if(rev)u.searchParams.set('after',rev);u.searchParams.set('_',String(Date.now()));
   const requested=performance.now();
-  const res=await fetch(u,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000)}),j=await res.json();
+  const res=await fetch(u,{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000),
+   headers:{'Content-Type':'text/plain;charset=UTF-8'},
+   body:JSON.stringify({action:'read_view',token:realtime.viewToken,after:rev})}),j=await res.json();
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
   if(j.board&&Number(j.rev)>Number(rev||0)){
@@ -104,11 +105,11 @@ async function poll(){
    reportTiming(rev,requested,received,drawn);
   }
   errors=0;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');
- }catch{errors++;status.textContent='接続を再確認中';}
+ }catch{errors++;if(!sseHealthy)status.textContent='接続を再確認中';}
  finally{inFlight--;}
 }
 
-let realtime=null;
+let realtime=null, sseHealthy=false;
 function showAuthed(){
  document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;
 }
@@ -128,12 +129,13 @@ function connectSse(){
  const u=new URL(realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
  u.searchParams.set('t',realtime.viewToken);
  const es=new EventSource(u);
+ es.onopen=()=>{sseHealthy=true;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');};
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
-   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中 · 最新の図を表示';reportTiming(rev,received,received,performance.now());}
+   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);sseHealthy=true;rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中 · 最新の図を表示';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
- es.onerror=()=>{es.close();setTimeout(connectSse,3000);};
+ es.onerror=()=>{sseHealthy=false;es.close();setTimeout(connectSse,3000);};
 }
 function startLogin(){
  const box=document.getElementById('login'); box.hidden=false;
