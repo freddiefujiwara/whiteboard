@@ -1,9 +1,28 @@
 import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
-const root=document.getElementById('stage'), status=document.getElementById('status'), timing=document.getElementById('timing'), WIDTH=1200,HEIGHT=675;
+const root=document.getElementById('stage'), status=document.getElementById('status'), WIDTH=1200,HEIGHT=675;
 const canvas=new StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, running=false, timer, errors=0;
 let old=new Map();
 const imageElements=new Map();
+// The key stays in this tab's memory; normal viewers never send telemetry.
+const fragment=new URLSearchParams(location.hash.slice(1));
+const timingCandidate=fragment.get('measure');
+const timingKey=/^[A-Za-z0-9_-]{32,128}$/.test(timingCandidate??'')?timingCandidate:null;
+if(timingKey){
+ fragment.delete('measure');
+ const rest=fragment.toString();
+ try{history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));}catch{}
+}
+const epochMs=t=>Math.round(performance.timeOrigin+t);
+function reportTiming(revision,requested,received,rendered){
+ if(!timingKey)return;
+ const body=JSON.stringify({action:'render_timing',key:timingKey,rev:revision,
+  requestedAtMs:epochMs(requested),receivedAtMs:epochMs(received),renderedAtMs:epochMs(rendered)});
+ // A simple POST works through the Apps Script redirect. The Sheet is the source
+ // of truth; an opaque response is not treated as a confirmed write.
+ fetch(window.BOARD_ENDPOINT,{method:'POST',mode:'no-cors',credentials:'omit',
+  headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
+}
 function fit(){
  const ratio=Math.max(.05,Math.min((root.clientWidth-12)/WIDTH,(root.clientHeight-12)/HEIGHT));
  canvas.setDimensions({width:Math.round(WIDTH*ratio),height:Math.round(HEIGHT*ratio)});
@@ -41,6 +60,7 @@ async function poll(){
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
   if(j.board&&j.rev!==rev){
+   const hadRevision=rev!=='';
    await draw(j.board);
    const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
    rev=j.rev;last=Date.now();
@@ -49,12 +69,8 @@ async function poll(){
    data.renderedAtMs=String(Math.round(performance.timeOrigin+drawn));
    data.requestToReceiveMs=fetchMs.toFixed(1);
    data.receiveToDrawMs=drawMs.toFixed(1);
-   const time=(ms)=>{
-    const d=new Date(Math.round(performance.timeOrigin+ms)), pad=(n,len=2)=>String(n).padStart(len,'0');
-    return [d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>pad(n)).join(':')+'.'+pad(d.getMilliseconds(),3);
-   };
-   timing.textContent='受信 '+time(received)+' ／ 描画 '+time(drawn);
    data.revision=rev;
+   if(hadRevision)reportTiming(rev,requested,received,drawn);
   }
   errors=0;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');
  }catch{errors++;status.textContent='接続を再確認中';}
@@ -63,3 +79,33 @@ async function poll(){
 new ResizeObserver(fit).observe(root);fit();
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
 if(window.BOARD_ENDPOINT){linked=true;last=Date.now();poll();}else status.textContent='公開先が未設定です';
+
+// App versions are independent of board revisions; don't interrupt an open board.
+const update=document.getElementById('update-board');
+const buildVersion=doc=>doc.querySelector('meta[name="whiteboard-build"]')?.content;
+const currentBuild=buildVersion(document), validBuild=value=>/^[a-f0-9]{20}$/.test(value??'');
+const VERSION_INTERVAL_MS=60_000;
+let lastVersionCheck=-Infinity,checkingVersion=false;
+async function checkVersion(){
+ if(!validBuild(currentBuild)||!update.hidden||checkingVersion||document.hidden||performance.now()-lastVersionCheck<5_000)return;
+ checkingVersion=true;lastVersionCheck=performance.now();
+ try{
+  const url=new URL('.',location.href);
+  url.searchParams.set('wb_check',String(Date.now()));
+  const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(!response.ok)return;
+  const newest=buildVersion(new DOMParser().parseFromString(await response.text(),'text/html'));
+  if(validBuild(newest)&&newest!==currentBuild)update.hidden=false;
+ }catch{}finally{checkingVersion=false;}
+}
+update.addEventListener('click',()=>{
+ const next=new URL(location.href);
+ next.searchParams.set('v',String(Date.now()));
+ location.replace(next.href);
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVersion();});
+if(validBuild(currentBuild)){
+ checkVersion();
+ const versionTimer=setInterval(checkVersion,VERSION_INTERVAL_MS);
+ window.addEventListener('pagehide',event=>{if(!event.persisted)clearInterval(versionTimer);});
+}
