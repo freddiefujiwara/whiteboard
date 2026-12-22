@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {mkdtemp,readFile,writeFile,rename,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {promisify} from 'node:util';
+const run=promisify(execFile);
+const dummy='https://script.google.com/macros/s/DUMMY/exec';
+async function build(env){return run(process.execPath,['build.mjs'],{env:{...process.env,...env}})}
+async function outDir(){return mkdtemp(join(tmpdir(),'wb-out-'))}
+test('build writes bundle config and versioned html',async()=>{
+ const out=await outDir();
+ await build({OUT_DIR:out,BOARD_ENDPOINT:dummy,GOOGLE_CLIENT_ID:'dummy-client'});
+ const config=await readFile(join(out,'config.js'),'utf8');
+ assert.match(config,/DUMMY/);assert.match(config,/dummy-client/);
+ assert.doesNotMatch(await readFile(join(out,'index.html'),'utf8'),/__WHITEBOARD_BUILD__/);
+ assert.ok((await readFile(join(out,'app.js'))).length>1000);
+});
+test('build rejects non Apps Script endpoint',async()=>{
+ await assert.rejects(build({OUT_DIR:await outDir(),BOARD_ENDPOINT:'https://example.com/exec'}),/expected an Apps Script/);
+});
+test('build falls back to config endpoint',async()=>{
+ const original=await readFile('config.js','utf8');const out=await outDir();
+ try{
+  await writeFile('config.js',"window.BOARD_ENDPOINT='"+dummy+"';\n");
+  await build({OUT_DIR:out,BOARD_ENDPOINT:'',GOOGLE_CLIENT_ID:''});
+ }finally{await writeFile('config.js',original)}
+ assert.match(await readFile(join(out,'config.js'),'utf8'),/DUMMY/);
+});
+test('build tolerates missing config',async()=>{
+ const out=await outDir();
+ await rename('config.js','config.js.bak');
+ try{await build({OUT_DIR:out,BOARD_ENDPOINT:'',GOOGLE_CLIENT_ID:''});}
+ finally{await rename('config.js.bak','config.js')}
+ assert.match(await readFile(join(out,'config.js'),'utf8'),/BOARD_ENDPOINT=""/);
+});
+test('build defaults to dist',async()=>{
+ const env={...process.env,BOARD_ENDPOINT:dummy};delete env.OUT_DIR;
+ await run(process.execPath,['build.mjs'],{env});
+ assert.match(await readFile('dist/config.js','utf8'),/DUMMY/);
+});
