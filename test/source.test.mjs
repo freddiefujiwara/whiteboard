@@ -15,7 +15,10 @@ function makeEnv(opts={}){
  const el=id=>els[id]??={id,hidden:id!=='stage',textContent:'',clientWidth:1200,clientHeight:675,
   listeners:{},addEventListener(e,f){this.listeners[e]=f;}};
  const docListeners=[];
- const document={hidden:false,body:{dataset:{}},
+ const document={hidden:false,body:{dataset:{},appendChild:el=>{env.appended=el;}},
+  createElement:tag=>env.textarea={tag,style:{},select(){this.selected=true;},
+   setSelectionRange(a,b){this.range=[a,b];},remove(){this.removed=true;}},
+  execCommand:opts.execCopy||(()=>true),
   getElementById:el,
   addEventListener:(e,f)=>docListeners.push([e,f]),
   querySelector:()=>opts.build?{content:opts.build}:null};
@@ -25,7 +28,7 @@ function makeEnv(opts={}){
  const fetches=[];
  const env={
   document,
-  window:{BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/exec',GOOGLE_CLIENT_ID:opts.clientId??'cid',
+  window:{BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/exec',GOOGLE_CLIENT_ID:opts.clientId??'cid',navigator:opts.navigator,
    listeners:{},addEventListener(e,f){this.listeners[e]=f;}},
   location:{hash:opts.hash||'',href:opts.href||'https://example.invalid/whiteboard/',pathname:'/whiteboard/',search:'',
    reloads:0,reload(){this.reloads++;},replaced:null,replace(u){this.replaced=u;}},
@@ -85,6 +88,7 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(env.els.login.hidden,true);
  assert.equal(env.els.logout.hidden,false);
  assert.equal(env.els['pptx-save'].hidden,false);
+ assert.equal(env.els['copy-text'].hidden,false);
  assert.ok(env.storage.get('wb-session'));
  assert.equal(app.getState().rev,'1');
  authOk=false;
@@ -316,4 +320,57 @@ test('timing uses session view token on sse and no-ops without session',async()=
  assert.ok(bodies.some(b=>b.includes('render_timing')&&b.includes('"key":"vt"')));
  const env2=makeEnv({endpoint:'',clientId:''});
  const app2=createApp(env2);app2.reportTiming('1',0,1,2);
+});
+
+test('copy text: clipboard success keeps object order, button hidden before login',async()=>{
+ const copied=[];
+ const env=makeEnv({navigator:{clipboard:{writeText:async t=>{copied.push(t);}}}});
+ const app=createApp(env);
+ assert.equal(env.els['copy-text'].hidden,true);
+ await app.draw({schema:1,demo:true,objects:[
+  {id:'a',type:'text',x:0,y:0,w:100,h:20,color:'#111111',text:'一目'},
+  {id:'r',type:'rect',x:0,y:30,w:100,h:20,color:'#dbeafe'},
+  {id:'e',type:'text',x:0,y:60,w:100,h:20,color:'#111111',text:''},
+  {id:'b',type:'text',x:0,y:90,w:100,h:20,color:'#111111',text:'二目'}]});
+ await env.els['copy-text'].listeners.click();
+ assert.deepEqual(copied,['一目\n二目']);
+ assert.equal(env.els.status.textContent,'文字をコピーしました');
+});
+
+test('copy text: clipboard failure and missing clipboard fall back to textarea',async()=>{
+ const env=makeEnv({navigator:{clipboard:{writeText:async()=>{throw Error();}}}});
+ const app=createApp(env);await app.draw(board);
+ await app.copyText();
+ assert.equal(env.textarea.value,'hi');
+ assert.equal(env.textarea.readOnly,true);
+ assert.equal(env.textarea.selected,true);
+ assert.deepEqual(env.textarea.range,[0,2]);
+ assert.equal(env.textarea.removed,true);
+ assert.equal(env.appended,env.textarea);
+ assert.equal(env.els.status.textContent,'文字をコピーしました');
+ const env2=makeEnv();
+ const app2=createApp(env2);await app2.draw(board);
+ await app2.copyText();
+ assert.equal(env2.textarea.value,'hi');
+ assert.equal(env2.els.status.textContent,'文字をコピーしました');
+});
+
+test('copy text: fallback failure, no board, and no text',async()=>{
+ const env=makeEnv({execCopy:()=>false});
+ const app=createApp(env);await app.draw(board);
+ await app.copyText();
+ assert.equal(env.textarea.removed,true);
+ assert.equal(env.els.status.textContent,'文字をコピーできませんでした');
+ const env2=makeEnv({execCopy:()=>{throw Error();}});
+ const app2=createApp(env2);await app2.draw(board);
+ await app2.copyText();
+ assert.equal(env2.textarea.removed,true);
+ assert.equal(env2.els.status.textContent,'文字をコピーできませんでした');
+ const env3=makeEnv();
+ const app3=createApp(env3);
+ await app3.copyText();
+ assert.equal(env3.els.status.textContent,'コピーできる文字がまだありません');
+ await app3.draw({schema:1,demo:true,objects:[{id:'r',type:'rect',x:0,y:0,w:10,h:10,color:'#dbeafe'}]});
+ await app3.copyText();
+ assert.equal(env3.els.status.textContent,'コピーできる文字がありません');
 });

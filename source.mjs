@@ -83,7 +83,7 @@ async function poll(){
 
 let realtime=null;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('copy-text').hidden=false;
 }
 async function onCredential(resp){
  status.textContent='ログイン確認中';
@@ -159,12 +159,33 @@ if(validBuild(currentBuild)){
 
 document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
 
+// Copy the board text in object order. A transparent selectable layer would
+// have to track the canvas fit transform and SSE redraws, so a banner button
+// is the minimal change that leaves rendering untouched.
+async function copyText(){
+ if(!currentBoard){status.textContent='コピーできる文字がまだありません';return;}
+ const text=currentBoard.objects.filter(o=>o.type==='text').map(o=>o.text).filter(Boolean).join('\n');
+ if(!text){status.textContent='コピーできる文字がありません';return;}
+ try{await window.navigator.clipboard.writeText(text);status.textContent='文字をコピーしました';return;}catch{}
+ // Fallback for browsers without the async clipboard API (older mobile Safari).
+ try{
+  const ta=document.createElement('textarea');
+  try{
+   ta.value=text;ta.readOnly=true;
+   ta.style.position='fixed';ta.style.opacity='0';ta.style.fontSize='16px';
+   document.body.appendChild(ta);ta.select();ta.setSelectionRange(0,text.length);
+   if(!document.execCommand('copy'))throw Error();
+  }finally{ta.remove();}
+  status.textContent='文字をコピーしました';
+ }catch{status.textContent='文字をコピーできませんでした';}
+}
+document.getElementById('copy-text').addEventListener('click',copyText);
 document.getElementById('pptx-save').addEventListener('click',async()=>{
  if(!currentBoard){status.textContent='保存できる図がまだありません';return;}
  try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='PowerPoint形式で保存しました';}
  catch{status.textContent='PowerPoint形式で保存できませんでした';}
 });
-return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,
+return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,copyText,
  getState:()=>({rev,linked,errors,currentBoard,last,inFlight})};
 }
 

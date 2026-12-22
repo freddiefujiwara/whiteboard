@@ -17,4 +17,5 @@ test('viewer polls for a new revision and never carries the write key',()=>{
  assert.doesNotMatch(source+html+config,/BOARD_WRITE_KEY/);
  assert.match(html,/id="board"/);
  assert.match(html,/id="status"/);
+ assert.match(html,/id="copy-text"[^>]*hidden[^>]*>文字をコピー</);
 });
