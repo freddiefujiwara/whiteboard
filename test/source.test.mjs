@@ -306,3 +306,14 @@ test("remaining branches: no timing key, empty poll, sse without board",async()=
  await env.es.onmessage({data:JSON.stringify({rev:"9"})});
  await env.es.onmessage({data:JSON.stringify({rev:"5",board})});
 });
+
+test('timing uses session view token on sse and no-ops without session',async()=>{
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const bodies=[];
+ env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board})};}
+ createApp(env);await flush();
+ await env.es.onmessage({data:JSON.stringify({rev:'7',board})});await flush();
+ assert.ok(bodies.some(b=>b.includes('render_timing')&&b.includes('"key":"vt"')));
+ const env2=makeEnv({endpoint:'',clientId:''});
+ const app2=createApp(env2);app2.reportTiming('1',0,1,2);
+});

@@ -20,8 +20,9 @@ if(timingKey){
 }
 const epochMs=t=>Math.round(performance.timeOrigin+t);
 function reportTiming(revision,requested,received,rendered){
- if(!timingKey)return;
- const body=JSON.stringify({action:'render_timing',key:timingKey,rev:revision,
+ const key=timingKey||realtime?.viewToken;
+ if(!key)return;
+ const body=JSON.stringify({action:'render_timing',key,rev:revision,
   requestedAtMs:epochMs(requested),receivedAtMs:epochMs(received),renderedAtMs:epochMs(rendered)});
  fetch(window.BOARD_ENDPOINT,{method:'POST',mode:'no-cors',credentials:'omit',
   headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
@@ -64,7 +65,6 @@ async function poll(){
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
   if(j.board&&Number(j.rev)>Number(rev||0)){
-   const hadRevision=rev!=='';
    await draw(j.board);
    const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
    rev=j.rev;last=Date.now();
@@ -74,7 +74,7 @@ async function poll(){
    data.requestToReceiveMs=fetchMs.toFixed(1);
    data.receiveToDrawMs=drawMs.toFixed(1);
    data.revision=rev;
-   if(hadRevision)reportTiming(rev,requested,received,drawn);
+   reportTiming(rev,requested,received,drawn);
   }
   errors=0;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');
  }catch{errors++;status.textContent='接続を再確認中';}
@@ -103,7 +103,7 @@ function connectSse(){
  const es=new EventSource(u);
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
-   if(j.board&&Number(j.rev)>Number(rev||0)){await draw(j.board);rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中 · 最新の図を表示';}
+   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中 · 最新の図を表示';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
  es.onerror=()=>{es.close();setTimeout(connectSse,3000);};
