@@ -111,7 +111,13 @@ function startLogin(){
 }
 new ResizeObserver(fit).observe(root);fit();
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
-if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
+const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
+if(magicToken&&window.BOARD_ENDPOINT){
+ status.textContent='ログイン確認中';
+ fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
+  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;linked=true;last=Date.now();document.getElementById('logout').hidden=false;connectSse();poll();})
+  .catch(()=>startLogin());
+}else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
 
 // App versions are independent of board revisions; don't interrupt an open board.
 const update=document.getElementById('update-board');
