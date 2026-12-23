@@ -329,7 +329,7 @@ try {
     const v = p3.locator('#tv-keep-awake-video');
     assert.equal(await v.count(), 1);
     assert.equal(await v.evaluate(el => el.muted && el.loop && el.playsInline), true);
-    assert.equal(await v.evaluate(el => el.getBoundingClientRect().width), 1);
+    assert.ok(await v.evaluate(el => el.getBoundingClientRect().width) > 100);
     assert.equal(await p3.locator('#tv-keep-awake-dot').count(), 1);
     await p3.click('#dummy-login');
     await waitText(p3, '更新後の図');

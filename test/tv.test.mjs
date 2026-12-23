@@ -66,11 +66,11 @@ test('TV: wake lock, silent video, 1px dot and slow tick',async()=>{
  assert.equal(video.tag,'video');assert.equal(video.muted,true);
  assert.equal(video.loop,true);assert.equal(video.playsInline,true);
  assert.ok(video.src.startsWith('data:video/mp4;base64,'));
- assert.equal(video.style.width,'1px');assert.equal(dot.style.width,'1px');
+ assert.equal(video.style.width,'100%');assert.equal(video.style.height,'100%');assert.equal(dot.style.width,'1px');
  assert.equal(plays,1);
  assert.equal(env.intervals.length,1);
  assert.equal(env.intervals[0][1],TV_TICK_MS);
- assert.ok(TV_TICK_MS>=30_000);
+ assert.equal(TV_TICK_MS,10_000);
  env.intervals[0][0]();
  assert.equal(dot.style.opacity,'0.02');assert.equal(plays,2);
  env.intervals[0][0]();
@@ -170,4 +170,20 @@ test('initialKeepAwake: stored wins, TV default on, PC/phone off; startKeepAwake
  const keep=startKeepAwake(env);
  assert.equal(keep.enabled,true);keep.stop();
  assert.equal(env.document.body.dataset.tvKeepAwake,undefined);
+});
+
+test('fullscreen only when requested, exits on stop, failures swallowed',async()=>{
+ let req=0,exit=0;
+ const env=makeEnv({navigator:{userAgent:'iPhone'}});
+ env.document.documentElement={requestFullscreen:async()=>{req++;}};
+ env.document.fullscreenElement={};env.document.exitFullscreen=async()=>{exit++;};
+ const keep=startKeepAwake(env,{fullscreen:true});await flush();
+ assert.equal(req,1);keep.stop();await flush();assert.equal(exit,1);
+ const env2=makeEnv({navigator:{}});
+ env2.document.documentElement={requestFullscreen:()=>Promise.reject(Error('no'))};
+ env2.document.fullscreenElement=null;env2.document.exitFullscreen=async()=>{exit++;};
+ const k2=startKeepAwake(env2,{fullscreen:true});await flush();k2.stop();await flush();
+ assert.equal(exit,1);
+ const env3=makeEnv({navigator:{}});
+ const k3=startKeepAwake(env3,{fullscreen:true});k3.stop();
 });

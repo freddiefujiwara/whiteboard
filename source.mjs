@@ -156,7 +156,7 @@ const renderKa=()=>{kaBtn.textContent=keepAwake.enabled?'☀ ON':'☀ OFF';kaBtn
 renderKa();
 kaBtn.addEventListener('click',()=>{
  if(keepAwake.enabled){keepAwake.stop();keepAwake={enabled:false,stop(){}};}
- else keepAwake=startKeepAwake(kaEnv);
+ else keepAwake=startKeepAwake(kaEnv,{fullscreen:true});
  try{localStorage.setItem('wb-keep-awake',keepAwake.enabled?'1':'0');}catch{}
  renderKa();
 });

@@ -513,7 +513,7 @@ test('TV keep-awake only on TV; PC/phone unaffected',async()=>{
  const pc=makeEnv({endpoint:'',clientId:''});
  const pcApp=createApp(pc);
  assert.equal(pcApp.keepAwake.enabled,false);
- assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);app.keepAwake.stop();
+ assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);pcApp.keepAwake.stop();
  assert.equal(pc.intervals.length,0);
  const tv=makeEnv({endpoint:'',clientId:'',search:'?tv=1',
   navigator:{userAgent:'Mozilla/5.0 (SMART-TV; Linux; Tizen)'}});
