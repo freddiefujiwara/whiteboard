@@ -14,7 +14,7 @@ export function makeEntry(board,rev,time){
 }
 export function pruneEntries(entries,limit=HISTORY_LIMIT){
  const seen=new Set(),kept=[];
- for(const e of [...entries].sort((a,b)=>b.time-a.time)){
+ for(const e of [...entries].sort((a,b)=>b.time-a.time||Number(b.rev)-Number(a.rev))){
   if(seen.has(e.hash))continue;
   seen.add(e.hash);kept.push(e);
   if(kept.length>=limit)break;
