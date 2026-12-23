@@ -1,6 +1,7 @@
 import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
+import {startTvKeepAwake} from './tv.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
@@ -146,6 +147,8 @@ function startLogin(){
  if(env.google?.accounts?.id)init(); else setTimeout(startLogin,300);
 }
 new ResizeObserver(fit).observe(root);fit();
+// TV only (?tv=1 or TV user agent); PC/phone get no timer or video.
+const keepAwake=startTvKeepAwake({document,navigator:env.navigator??window.navigator??{},location,setInterval,clearInterval});
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
 let saved=null;try{saved=JSON.parse(localStorage.getItem('wb-session')||'null');}catch{}
 const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
@@ -193,7 +196,7 @@ document.getElementById('pptx-save').addEventListener('click',async()=>{
  try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='PowerPoint形式で保存しました';}
  catch{status.textContent='PowerPoint形式で保存できませんでした';}
 });
-return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,
+return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,keepAwake,
  getState:()=>({rev,linked,errors,currentBoard,last,inFlight})};
 }
 
@@ -202,7 +205,7 @@ if(typeof document!=='undefined'&&document.getElementById('stage')){
  createApp({document,window,location,localStorage,fetch:window.fetch.bind(window),EventSource,ResizeObserver,Image,history,performance,DOMParser,
   setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window),
   setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),
-  AbortSignal,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
+  AbortSignal,navigator:window.navigator,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
   get google(){return window.google;}});
 }
 /* c8 ignore stop */
