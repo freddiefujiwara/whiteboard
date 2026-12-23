@@ -377,3 +377,134 @@ test('transparent text layer: selectable text over drawing, scaled on fit, repla
  await app.draw({schema:1,demo:true,objects:[{id:'r',type:'rect',x:0,y:0,w:10,h:10,color:'#dbeafe'}]});
  assert.deepEqual(layer.children,[]);
 });
+
+// The tests below replace E2E checks that only exercised viewer logic.
+const sessionEnv=(fetch)=>{
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ if(fetch)env.fetch=fetch;
+ return env;
+};
+const tb=(rev,title)=>({schema:1,demo:true,objects:[
+ {id:'bg',type:'rect',x:0,y:0,w:1200,h:675,color:'#ffffff'},
+ {id:'title',type:'text',x:60,y:60,w:900,h:40,color:'#111111',text:title},
+ {id:'sub',type:'text',x:60,y:140,w:900,h:24,color:'#bf0000',text:`dummy rev ${rev}`}]});
+const texts=env=>env.els['text-layer'].children.map(c=>c.textContent);
+
+test('failed login keeps the board hidden and the login box visible',async()=>{
+ const cap={};const env=makeEnv();env.google=googleOk(env,cap);
+ env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
+ createApp(env);
+ await cap.init.callback({credential:'bad'});await flush();
+ assert.equal(env.els.status.textContent,'ログインできませんでした');
+ assert.equal(env.els.login.hidden,false);
+ assert.equal(env.els.logout.hidden,true);
+ assert.equal(env.els['pptx-save'].hidden,true);
+ assert.deepEqual(texts(env),[]);
+ assert.equal(env.storage.get('wb-session'),undefined);
+});
+
+test('failed magic link falls back to normal login without a board',async()=>{
+ const cap={};const env=makeEnv({hash:'#magic=bad'});env.google=googleOk(env,cap);
+ env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
+ createApp(env);await flush();
+ assert.equal(env.els.login.hidden,false);
+ assert.equal(env.els.logout.hidden,true);
+ assert.equal(env.els.status.textContent,'ログインが必要です');
+ assert.ok(cap.btn);
+ assert.deepEqual(texts(env),[]);
+});
+
+test('sse ignores same/older revisions, broken data and invalid boards',async()=>{
+ const env=sessionEnv(async()=>({ok:true,json:async()=>({ok:true,rev:'0'})}));
+ const app=createApp(env);await flush();
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'図2')})});
+ assert.deepEqual(texts(env),['図2','dummy rev 2']);
+ assert.equal(env.document.body.dataset.revision,'2');
+ const bad=[
+  {rev:'2',board:tb(2,'差し替え図')},
+  {rev:'1',board:tb(1,'古い図')},
+  {rev:'3',board:{schema:9,demo:true,objects:[]}},
+  {rev:'3',board:{schema:1,demo:false,objects:[]}},
+  {rev:'3',board:{schema:1,demo:true,objects:[{id:'x',type:'nope',x:0,y:0,w:10,h:10,color:'#111111'}]}},
+  {rev:'3',board:{schema:1,demo:true,objects:Array.from({length:51},(_,i)=>({id:'x'+i,type:'text',x:0,y:0,w:100,h:20,color:'#111111',text:'超過'+i}))}},
+ ];
+ await env.es.onmessage({data:'not-json{'});
+ for(const m of bad)await env.es.onmessage({data:JSON.stringify(m)});
+ assert.deepEqual(texts(env),['図2','dummy rev 2']);
+ assert.equal(app.getState().rev,'2');
+ assert.equal(app.getState().currentBoard.objects[1].text,'図2');
+ assert.equal(env.document.body.dataset.revision,'2');
+});
+
+test('sse accepts a 50-object board and an empty board',async()=>{
+ const env=sessionEnv(async()=>({ok:true,json:async()=>({ok:true,rev:'0'})}));
+ const app=createApp(env);await flush();
+ const objects=[{id:'bg',type:'rect',x:0,y:0,w:1200,h:675,color:'#ffffff'},
+  ...Array.from({length:49},(_,i)=>({id:'t'+i,type:'text',x:60,y:40,w:150,h:20,color:'#111111',text:'項目'+i}))];
+ await env.es.onmessage({data:JSON.stringify({rev:'9',board:{schema:1,demo:true,objects}})});
+ assert.equal(texts(env).length,49);
+ assert.equal(texts(env)[0],'項目0');
+ assert.equal(env.canvas.objects.length,50);
+ await env.es.onmessage({data:JSON.stringify({rev:'10',board:{schema:1,demo:true,objects:[]}})});
+ assert.deepEqual(texts(env),[]);
+ assert.equal(env.canvas.objects.length,0);
+ assert.equal(app.getState().rev,'10');
+ assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+});
+
+test('unchanged poll keeps polling without redrawing',async()=>{
+ let n=0;
+ const env=sessionEnv(async()=>{n++;return {ok:true,json:async()=>n===1?{ok:true,rev:'4',board:tb(4,'ポーリングの図')}:{ok:true,rev:'4'}};});
+ const app=createApp(env);await flush();
+ assert.deepEqual(texts(env),['ポーリングの図','dummy rev 4']);
+ const mark=env.els['text-layer'].children[0],renders=env.canvas.renders;
+ await app.poll();await app.poll();
+ assert.ok(n>=3,'poll keeps requesting');
+ assert.equal(env.timers.at(-1)[1],500,'next poll is scheduled');
+ assert.equal(env.els['text-layer'].children[0],mark);
+ assert.equal(env.canvas.renders,renders);
+ assert.equal(env.document.body.dataset.revision,'4');
+ assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+});
+
+test('text layer keeps long and markup-like text as plain text',async()=>{
+ const env=makeEnv({endpoint:'',clientId:''});
+ const app=createApp(env);
+ const long='あ'.repeat(120)+'<dummy>&"quote"';
+ await app.draw({schema:1,demo:true,objects:[{id:'t',type:'text',x:60,y:60,w:1080,h:32,color:'#111111',text:long}]});
+ const [el]=env.els['text-layer'].children;
+ assert.equal(el.textContent,long);
+ assert.equal(el.innerHTML,undefined,'never assigned as HTML');
+ assert.equal(el.style.width,'1080px');
+ assert.ok(60+1080<=1200,'text box stays inside the 1200px board');
+});
+
+test('pptx save can be repeated and same build shows no update notice',async()=>{
+ let saves=0;const build='a'.repeat(20);
+ const env=makeEnv({build,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})},
+  save:async()=>{saves++;}});
+ env.fetch=async(url,o)=>o?.body?{ok:true,json:async()=>({ok:true,rev:'1',board})}
+  :{ok:true,text:async()=>`<meta name="whiteboard-build" content="${build}">`};
+ createApp(env);await flush();
+ await env.els['pptx-save'].listeners.click();
+ await env.els['pptx-save'].listeners.click();
+ assert.equal(saves,2);
+ assert.equal(env.els.status.textContent,'PowerPoint形式で保存しました');
+ assert.equal(env.els['update-board'].hidden,true);
+});
+
+test('sse reconnect closes the old stream and draws from the new one',async()=>{
+ const env=sessionEnv(async()=>({ok:true,json:async()=>({ok:true,rev:'0'})}));
+ const app=createApp(env);await flush();
+ const first=env.es;
+ first.onerror();
+ assert.equal(first.closed,true);
+ const [reconnect,ms]=env.timers.at(-1);
+ assert.equal(ms,3000);
+ reconnect();
+ assert.notEqual(env.es,first);
+ assert.equal(env.es.url.searchParams.get('t'),'vt');
+ await env.es.onmessage({data:JSON.stringify({rev:'12',board:tb(12,'再接続後の図')})});
+ assert.equal(texts(env)[0],'再接続後の図');
+ assert.equal(app.getState().rev,'12');
+});
