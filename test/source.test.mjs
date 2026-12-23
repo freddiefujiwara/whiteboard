@@ -31,7 +31,7 @@ function makeEnv(opts={}){
   document,
   window:{BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/exec',GOOGLE_CLIENT_ID:opts.clientId??'cid',navigator:opts.navigator,
    listeners:{},addEventListener(e,f){this.listeners[e]=f;}},
-  location:{hash:opts.hash||'',href:opts.href||'https://example.invalid/whiteboard/',pathname:'/whiteboard/',search:'',
+  location:{hash:opts.hash||'',href:opts.href||'https://example.invalid/whiteboard/',pathname:'/whiteboard/',search:opts.search||'',
    reloads:0,reload(){this.reloads++;},replaced:null,replace(u){this.replaced=u;}},
   localStorage:{getItem:k=>{if(opts.storageThrow)throw Error();return storage.get(k)??null;},
    setItem:(k,v)=>{if(opts.setThrow)throw Error();storage.set(k,v);},
@@ -507,4 +507,20 @@ test('sse reconnect closes the old stream and draws from the new one',async()=>{
  await env.es.onmessage({data:JSON.stringify({rev:'12',board:tb(12,'再接続後の図')})});
  assert.equal(texts(env)[0],'再接続後の図');
  assert.equal(app.getState().rev,'12');
+});
+
+test('TV keep-awake only on TV; PC/phone unaffected',async()=>{
+ const pc=makeEnv({endpoint:'',clientId:''});
+ const pcApp=createApp(pc);
+ assert.equal(pcApp.keepAwake.enabled,false);
+ assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);
+ assert.equal(pc.intervals.length,0);
+ const tv=makeEnv({endpoint:'',clientId:'',search:'?tv=1',
+  navigator:{userAgent:'Mozilla/5.0 (SMART-TV; Linux; Tizen)'}});
+ tv.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
+ const tvApp=createApp(tv);
+ assert.equal(tvApp.keepAwake.enabled,true);
+ assert.equal(tv.document.body.dataset.tvKeepAwake,'1');
+ assert.equal(tv.intervals.length,1);
+ tvApp.keepAwake.stop();
 });

@@ -88,8 +88,8 @@ await new Promise(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}/`;
 
 const browser = await chromium.launch();
-async function newPage(viewport = {width: 1280, height: 800}) {
-  const context = await browser.newContext({viewport});
+async function newPage(viewport = {width: 1280, height: 800}, opts = {}) {
+  const context = await browser.newContext({viewport, userAgent: opts.userAgent});
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: base});
   const page = await context.newPage();
   await page.route('https://accounts.google.com/gsi/client', route => route.fulfill({
@@ -312,6 +312,41 @@ try {
     ]);
     await waitText(page, '更新後の図');
     assert.match(page.url(), /[?&]v=\d+/);
+  });
+
+  await check('PCではテレビ対策が無効（動画・タイマーなし）', async () => {
+    assert.equal(await page.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
+    assert.equal(await page.locator('#tv-keep-awake-video').count(), 0);
+    assert.equal(await page.locator('#tv-keep-awake-dot').count(), 0);
+  });
+
+  await check('テレビUAでは対策が有効でログイン・描画も壊れない', async () => {
+    const {context: c3, page: p3} = await newPage({width: 1920, height: 1080},
+      {userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36'});
+    await p3.goto(base);
+    await p3.waitForSelector('#dummy-login');
+    assert.equal(await p3.evaluate(() => document.body.dataset.tvKeepAwake), '1');
+    const v = p3.locator('#tv-keep-awake-video');
+    assert.equal(await v.count(), 1);
+    assert.equal(await v.evaluate(el => el.muted && el.loop && el.playsInline), true);
+    assert.equal(await v.evaluate(el => el.getBoundingClientRect().width), 1);
+    assert.equal(await p3.locator('#tv-keep-awake-dot').count(), 1);
+    await p3.click('#dummy-login');
+    await waitText(p3, '更新後の図');
+    await c3.close();
+  });
+
+  await check('?tv=1で有効、?tv=0でテレビUAでも無効', async () => {
+    const {context: c4, page: p4} = await newPage();
+    await p4.goto(base + '?tv=1');
+    assert.equal(await p4.evaluate(() => document.body.dataset.tvKeepAwake), '1');
+    await c4.close();
+    const {context: c5, page: p5} = await newPage({width: 1920, height: 1080},
+      {userAgent: 'Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0)'});
+    await p5.goto(base + '?tv=0');
+    assert.equal(await p5.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
+    assert.equal(await p5.locator('#tv-keep-awake-video').count(), 0);
+    await c5.close();
   });
 
   console.log(`\n${results.length} e2e checks passed`);
