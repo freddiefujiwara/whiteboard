@@ -1,6 +1,7 @@
-// TV screensaver prevention. Enabled only on TV-like browsers or with
-// ?tv=1 (and disabled with ?tv=0), so PC and phone viewers get no
-// wake lock, no video, and no timer at all.
+// Screensaver prevention. TV-like browsers (or ?tv=1) keep the strong
+// form that works on TVs: wake lock + silent video + tick + fullscreen.
+// PC/phone get Wake Lock only: no video, no timer, no fullscreen, so
+// no battery drain or flicker beyond the lock itself.
 // A TV whose own idle timer overrides the browser can still blank;
 // that case needs the TV's screensaver / auto-off setting changed.
 const TV_UA=/smart-?tv|tizen|web0s|webos|android tv|googletv|google tv|bravia|aft[a-z0-9]|crkey|hbbtv|netcast|viera|philipstv|appletv|roku|fire tv/i;
@@ -25,7 +26,8 @@ export function startTvKeepAwake(env){
  return startKeepAwake(env);
 }
 export function startKeepAwake(env,{fullscreen=false}={}){
- const {document,navigator={},setInterval,clearInterval}=env;
+ const {document,navigator={},location,setInterval,clearInterval}=env;
+ const tv=isTv({userAgent:navigator.userAgent,search:location?.search});
  document.body.dataset.tvKeepAwake='1';
  let sentinel=null,stopped=false,on=false;
  async function acquire(){
@@ -36,38 +38,42 @@ export function startKeepAwake(env,{fullscreen=false}={}){
    sentinel.addEventListener?.('release',()=>{sentinel=null;});
   }catch{sentinel=null;}
  }
- const video=document.createElement('video');
+ let video=null,dot=null,timer=null;
+ if(tv){
+ video=document.createElement('video');
  video.id='tv-keep-awake-video';video.muted=true;video.loop=true;video.playsInline=true;
  video.setAttribute?.('aria-hidden','true');
  Object.assign(video.style,{position:'fixed',inset:'0',width:'100%',height:'100%',opacity:'0.01',pointerEvents:'none',objectFit:'cover'});
  video.src=SILENT_VIDEO;
  document.body.appendChild(video);
- const dot=document.createElement('div');
+ dot=document.createElement('div');
  dot.id='tv-keep-awake-dot';
  dot.setAttribute?.('aria-hidden','true');
  Object.assign(dot.style,{position:'fixed',right:'0',bottom:'0',width:'1px',height:'1px',opacity:'0.01',background:'#ffffff',pointerEvents:'none'});
  document.body.appendChild(dot);
+ }
  function play(){
+  if(!video)return;
   if(document.hidden)return;
   video.play?.()?.catch?.(()=>{});
  }
- const timer=setInterval(()=>{
+ if(tv)timer=setInterval(()=>{
   if(document.hidden)return;
   on=!on;dot.style.opacity=on?'0.02':'0.01';play();
  },TV_TICK_MS);
  const onVisibility=()=>{
-  if(document.hidden)video.pause?.();
+  if(document.hidden)video?.pause?.();
   else{acquire();play();}
  };
  document.addEventListener('visibilitychange',onVisibility);
  acquire();play();
- if(fullscreen)document.documentElement?.requestFullscreen?.()?.catch?.(()=>{});
+ if(tv&&fullscreen)document.documentElement?.requestFullscreen?.()?.catch?.(()=>{});
  return {enabled:true,stop(){
   if(stopped)return;
-  stopped=true;clearInterval(timer);delete document.body.dataset.tvKeepAwake;
+  stopped=true;if(timer!==null)clearInterval(timer);delete document.body.dataset.tvKeepAwake;
   document.removeEventListener?.('visibilitychange',onVisibility);
-  video.pause?.();video.remove?.();dot.remove?.();
-  if(fullscreen&&document.fullscreenElement)document.exitFullscreen?.()?.catch?.(()=>{});
+  video?.pause?.();video?.remove?.();dot?.remove?.();
+  if(tv&&fullscreen&&document.fullscreenElement)document.exitFullscreen?.()?.catch?.(()=>{});
   sentinel?.release?.()?.catch?.(()=>{});
   sentinel=null;
  }};
