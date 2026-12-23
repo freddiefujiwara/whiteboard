@@ -373,14 +373,12 @@ try {
     await c6.close();
   });
 
-  await check('履歴から前の版を表示して再投稿できる', async () => {
-    await page.click('#history');
-    await page.waitForSelector('#history-list button');
-    assert.ok(await page.locator('#history-list button').count() >= 1);
-    await page.locator('#history-list button').first().click();
-    await page.waitForSelector('#history-repost:not([hidden])');
-    await page.click('#history-repost');
-    await statusIs(page, '再投稿しました');
+  await check('左右矢印で前の版へすぐ戻り裏で同期する', async () => {
+    await page.waitForSelector('#history-prev:not([hidden])');
+    await page.click('#history-prev');
+    await statusIs(page, '履歴表示中');
+    await page.click('#history-next');
+    await statusIs(page, '履歴表示中');
   });
 
   console.log(`\n${results.length} e2e checks passed`);

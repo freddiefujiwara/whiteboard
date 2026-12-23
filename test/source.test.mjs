@@ -551,7 +551,7 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  assert.equal(throwApp.keepAwake.enabled,true);throwApp.keepAwake.stop();
 });
 
-test('history: save on receive, list, preview, repost',async()=>{
+test('history arrows: navigate, background sync, retry',async()=>{
  const data=new Map();
  const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
  const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request();}};
@@ -563,58 +563,64 @@ test('history: save on receive, list, preview, repost',async()=>{
   if(o?.body?.includes('write_view'))return {ok:true,json:async()=>repostOk?{ok:true,rev:'99'}:{ok:false}};
   return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'最初の図')})};}
  const app=createApp(env);await flush();
- assert.equal(env.els.history.hidden,false);
+ assert.equal(env.els['history-prev'].hidden,false);
+ assert.equal(env.els['history-next'].hidden,false);
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'次の図')})});await flush();
  assert.equal(data.size,2);
- await env.els.history.listeners.click();await flush();
- assert.equal(env.els['history-panel'].hidden,false);
- assert.equal(env.els['history-list'].children.length,2);
- await env.els['history-list'].children[1].listeners.click();await flush();
+ await env.els['history-prev'].listeners.click();await flush();
  assert.equal(texts(env)[0],'最初の図');
- assert.equal(env.els['history-repost'].hidden,false);
- await env.els['history-repost'].listeners.click();await flush();
+ assert.equal(env.els.status.textContent,'履歴表示中');
  assert.ok(bodies.some(b=>b.includes('write_view')));
  assert.equal(app.getState().rev,'99');
- assert.equal(env.els.status.textContent,'再投稿しました');
- // toggle closed, empty history, repost without selection/failure
- await env.els.history.listeners.click();await flush();
- assert.equal(env.els['history-panel'].hidden,false);
- await env.els.history.listeners.click();
- assert.equal(env.els['history-panel'].hidden,true);
+ await env.els['history-prev'].listeners.click();await flush();
+ assert.equal(texts(env)[0],'最初の図');
+ // sync failure schedules retry, display stays, retry succeeds
+ repostOk=false;
+ await env.els['history-next'].listeners.click();await flush();
+ assert.equal(texts(env)[0],'次の図');
+ const retry=env.timers.filter(t=>t[1]===5000).at(-1);
+ assert.ok(retry);
+ repostOk=true;
+ await retry[0]();await flush();
+ // retry again with nothing pending is a no-op
+ await retry[0]();await flush();
+ await env.els['history-next'].listeners.click();await flush();
+ assert.equal(texts(env)[0],'次の図');
+ // empty history / no store
  const env2=makeEnv({endpoint:'',clientId:''});
  createApp(env2);
- await env2.els.history.listeners.click();await flush();
- assert.equal(env2.els['history-list'].textContent,'履歴なし');
- await env2.els['history-repost'].listeners.click();
- assert.equal(env2.els.status.textContent,'再投稿できません');
- // repost failure
- repostOk=false;
- await env.els['history-repost'].listeners.click();await flush();
- assert.equal(env.els.status.textContent,'再投稿失敗');
- // history store failure is swallowed on save and list
+ await env2.els['history-prev'].listeners.click();await flush();
+ await env2.els['history-next'].listeners.click();await flush();
+ // store failure swallowed
  const badIdb={open:()=>{const r={};queueMicrotask(()=>{r.error=new Error('x');r.onerror();});return r;}};
  const env3=makeEnv({indexedDB:badIdb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env3.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
  createApp(env3);await flush();
- await env3.els.history.listeners.click();await flush();
- assert.equal(env3.els['history-list'].textContent,'履歴なし');
- // selected but not logged in / no view token
- for(const withAuth of [false,true]){
-  const d2=new Map();const rq=r=>{const q={result:r};queueMicrotask(()=>q.onsuccess());return q;};
-  const st={getAll:()=>rq([...d2.values()]),put:e=>{d2.set(e.hash,e);return rq(e.hash);},delete:h=>{d2.delete(h);return rq();}};
-  const db2={createObjectStore:()=>st,transaction:()=>({objectStore:()=>st})};
-  const idb2={open:()=>{const q={result:db2};queueMicrotask(()=>{q.onupgradeneeded();q.onsuccess();});return q;}};
-  const e4=makeEnv({indexedDB:idb2,endpoint:withAuth?'https://example.invalid/exec':'',clientId:withAuth?'cid':''});
-  if(withAuth){const cap={};e4.google=googleOk(e4,cap);
-   e4.fetch=async()=>({ok:true,json:async()=>({ok:true})});
-   createApp(e4);await cap.init.callback({credential:'x'});await flush();
-  }else createApp(e4);
-  // seed one entry directly then list/preview/repost
-  const {makeEntry}=await import('../history.mjs');
-  const entry=makeEntry(tb(1,'種図'),1,1);d2.set(entry.hash,entry);
-  await e4.els.history.listeners.click();await flush();
-  await e4.els['history-list'].children[0].listeners.click();await flush();
-  await e4.els['history-repost'].listeners.click();
-  assert.equal(e4.els.status.textContent,'再投稿できません');
- }
+ await env3.els['history-prev'].listeners.click();await flush();
+ // no view token: navigation displays, sync silently waits
+ const d2=new Map();const rq=r=>{const q={result:r};queueMicrotask(()=>q.onsuccess());return q;};
+ const st={getAll:()=>rq([...d2.values()]),put:e=>{d2.set(e.hash,e);return rq(e.hash);},delete:h=>{d2.delete(h);return rq();}};
+ const db2={createObjectStore:()=>st,transaction:()=>({objectStore:()=>st})};
+ const idb2={open:()=>{const q={result:db2};queueMicrotask(()=>{q.onupgradeneeded();q.onsuccess();});return q;}};
+ const e4=makeEnv({indexedDB:idb2,endpoint:'',clientId:''});
+ createApp(e4);
+ const {makeEntry}=await import('../history.mjs');
+ for(const [rev,title,time] of [[1,'古い図',1],[2,'新しい図',2]]){const e=makeEntry(tb(rev,title),rev,time);d2.set(e.hash,e);}
+ await e4.els['history-prev'].listeners.click();await flush();
+ assert.equal(texts(e4)[0],'古い図');
+ assert.equal(e4.els.status.textContent,'履歴表示中');
+ // overlapping syncs: older sync finishing must not clear newer pending
+ const resolvers=[];
+ const env5=makeEnv({indexedDB,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env5.fetch=async(url,o)=>{
+  if(o?.body?.includes('write_view'))return new Promise(res=>resolvers.push(()=>res({ok:true,json:async()=>({ok:true,rev:'100'})})));
+  return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'最初の図')})};}
+ createApp(env5);await flush();
+ await env5.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'次の図')})});await flush();
+ const p1=env5.els['history-prev'].listeners.click();await flush();
+ const p2=env5.els['history-next'].listeners.click();await flush();
+ assert.equal(resolvers.length,2);
+ resolvers[0]();await flush();
+ resolvers[1]();await flush();
+ await p1;await p2;
 });

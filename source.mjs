@@ -10,7 +10,7 @@ const root=document.getElementById('stage'), status=document.getElementById('sta
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-let selectedHistory=null;
+let historyIndex=0,pendingSync=null,syncTimer=null;
 const saveHistory=(board,revision)=>{if(historyStore)historyStore.add(makeEntry(board,revision,Date.now())).catch(()=>{});};
 let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
@@ -100,7 +100,7 @@ async function poll(){
   if(j.board&&Number(j.rev)>Number(rev||0)){
    await draw(j.board);
    const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
-   rev=j.rev;last=Date.now();saveHistory(j.board,rev);
+   rev=j.rev;last=Date.now();historyIndex=0;pendingSync=null;saveHistory(j.board,rev);
    data.receivedMs=String(Math.round(drawn-start));
    data.receivedAtMs=String(Math.round(performance.timeOrigin+received));
    data.renderedAtMs=String(Math.round(performance.timeOrigin+drawn));
@@ -116,7 +116,7 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('history').hidden=false;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('history-prev').hidden=false;document.getElementById('history-next').hidden=false;
 }
 async function onCredential(resp){
  status.textContent='確認中';
@@ -137,7 +137,7 @@ function connectSse(){
  es.onopen=()=>{sseHealthy=true;status.textContent=rev?'接続中':'取得中';};
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
-   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);sseHealthy=true;rev=j.rev;last=Date.now();saveHistory(j.board,rev);document.body.dataset.revision=rev;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
+   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);sseHealthy=true;rev=j.rev;last=Date.now();historyIndex=0;pendingSync=null;saveHistory(j.board,rev);document.body.dataset.revision=rev;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
  es.onerror=()=>{sseHealthy=false;es.close();setTimeout(connectSse,3000);};
@@ -205,32 +205,27 @@ if(validBuild(currentBuild)){
 }
 
 
-const historyPanel=document.getElementById('history-panel');
-const historyList=document.getElementById('history-list');
-const repostBtn=document.getElementById('history-repost');
-async function renderHistory(){
- const entries=historyStore?await historyStore.list().catch(()=>[]):[];
- historyList.replaceChildren(...entries.map(entry=>{
-  const b=document.createElement('button');b.className='hb';
-  b.textContent=new Date(entry.time).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})+' '+entry.title;
-  b.addEventListener('click',async()=>{selectedHistory=entry;await draw(entry.board);repostBtn.hidden=false;status.textContent='履歴表示中';});
-  return b;
- }));
- if(!entries.length)historyList.textContent='履歴なし';
-}
-document.getElementById('history').addEventListener('click',async()=>{
- historyPanel.hidden=!historyPanel.hidden;
- if(!historyPanel.hidden)await renderHistory();
-});
-repostBtn.addEventListener('click',async()=>{
- if(!selectedHistory||!realtime?.viewToken){status.textContent='再投稿できません';return;}
+async function syncPending(){
+ if(!pendingSync||!realtime?.viewToken)return;
+ const board=pendingSync;
  try{
   const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},
-   body:JSON.stringify({action:'write_view',token:realtime.viewToken,board:selectedHistory.board})});
+   body:JSON.stringify({action:'write_view',token:realtime.viewToken,board})});
   const j=await r.json();if(!j.ok)throw Error();
-  rev=j.rev;saveHistory(selectedHistory.board,rev);historyPanel.hidden=true;status.textContent='再投稿しました';
- }catch{status.textContent='再投稿失敗';}
-});
+  rev=j.rev;if(pendingSync===board)pendingSync=null;
+ }catch{clearTimeout(syncTimer);syncTimer=setTimeout(syncPending,5000);}
+}
+async function navigateHistory(delta){
+ const entries=historyStore?await historyStore.list().catch(()=>[]):[];
+ const target=Math.min(Math.max(historyIndex+delta,0),entries.length-1);
+ if(!entries.length||target===historyIndex)return;
+ historyIndex=target;
+ const entry=entries[target];
+ await draw(entry.board);status.textContent='履歴表示中';
+ pendingSync=entry.board;syncPending();
+}
+document.getElementById('history-prev').addEventListener('click',()=>navigateHistory(1));
+document.getElementById('history-next').addEventListener('click',()=>navigateHistory(-1));
 
 document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
 
@@ -239,7 +234,7 @@ document.getElementById('pptx-save').addEventListener('click',async()=>{
  try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='保存しました';}
  catch{status.textContent='保存失敗';}
 });
-return {fit,draw,poll,renderHistory,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,get keepAwake(){return keepAwake;},
+return {fit,draw,poll,navigateHistory,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,get keepAwake(){return keepAwake;},
  getState:()=>({rev,linked,errors,currentBoard,last,inFlight})};
 }
 
