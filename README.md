@@ -41,3 +41,7 @@ npm run build
 npx playwright install chromium
 node scripts/browser.mjs
 ```
+
+## Staging CIT
+
+`npm run test:staging-cit` はデプロイ済みステージング画面だけを開き、外部通信をすべて遮断して固定の synthetic board を保存・表示・再保存する再現性確認です。本番画面・本番GAS・実トークンには接続しません。CIではステージングデプロイ後にだけ実行します。
