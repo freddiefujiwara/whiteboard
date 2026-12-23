@@ -1,6 +1,7 @@
-// Convert a board scene (1200x675 logical units) into an editable
-// PowerPoint slide (13.333x7.5 inch, 16:9). Pure conversion only:
+// Convert an authored landscape or portrait board into an editable
+// PowerPoint slide in its own orientation. Pure conversion only:
 // the PptxGenJS class is injected so this module is testable in Node.
+import {boardDimensions} from './board-size.mjs';
 export const SLIDE_W = 13.333;
 export const SLIDE_H = 7.5;
 const SCALE = SLIDE_W / 1200; // inches per logical unit (same for x and y)
@@ -11,6 +12,7 @@ const hex = color => String(color).replace('#', '').toUpperCase();
 
 export function addBoardSlide(pptx, board) {
   if (board?.schema !== 1 || !Array.isArray(board.objects)) throw Error('invalid scene');
+  boardDimensions(board);
   const slide = pptx.addSlide();
   slide.background = {color: 'FFFFFF'};
   for (const o of board.objects) {
@@ -47,8 +49,11 @@ export function addBoardSlide(pptx, board) {
 
 export async function saveBoardAsPptx(board, PptxGenJS, fileName = 'whiteboard.pptx') {
   const pptx = new PptxGenJS();
-  pptx.defineLayout({name: 'WB_16x9', width: SLIDE_W, height: SLIDE_H});
-  pptx.layout = 'WB_16x9';
+  const {width} = boardDimensions(board);
+  const portrait = width === 675;
+  const name = portrait ? 'WB_9x16' : 'WB_16x9';
+  pptx.defineLayout({name, width: portrait ? SLIDE_H : SLIDE_W, height: portrait ? SLIDE_W : SLIDE_H});
+  pptx.layout = name;
   addBoardSlide(pptx, board);
   await pptx.writeFile({fileName});
 }

@@ -17,7 +17,10 @@ GASのスクリプトプロパティと権限のある呼び出し側だけで�
   リクエストの重複なし）。しばらく更新がなければ1.8秒ごと、
   別タブでは停止します。
 - `board.json` の形式は `{schema:1,demo:true,objects:[...]}`。
-  固定座標1200×675で `rect/text/line/image` に対応します。
+  省略時または `orientation: "landscape"` は1200×675、`orientation: "portrait"` は675×1200です。
+  画面の縦横にかかわらず全体を等倍拡縮して中央に表示します。
+  資料の向きは自動回転せず、PowerPointも同じ向きで保存します。
+   `rect/text/line/image` に対応します。
   Fabric.jsの内部JSONを無制限に受け付けるのではなく、許可した
   部品だけを同じ描画ライブラリで扱います。画像は外部URLではなく
   data URLで1ファイルに持ちます。
