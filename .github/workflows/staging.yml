@@ -36,3 +36,19 @@ jobs:
         publish_dir: ./dist-staging
         destination_dir: staging
         keep_files: true
+
+  cit:
+    needs: build-staging
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: Use Node.js 24
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+    - run: npm ci
+    - run: npx playwright install --with-deps chromium
+    - name: Wait for the staging preview to be published
+      run: sleep 60
+    - name: Staging CIT with a synthetic board (staging only)
+      run: npm run test:staging-cit
