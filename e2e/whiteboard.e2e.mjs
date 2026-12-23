@@ -62,6 +62,7 @@ const server = createServer((req, res) => {
             : {ok: true, rev: String(state.rev), board: state.board}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
+          if (j.action === 'write_view') { res.end(JSON.stringify({ok: j.token === 'dummy-view-token', rev: '99'})); return; }
           res.end(JSON.stringify({ok: true}));
         }
       });
@@ -369,6 +370,16 @@ try {
     assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
     assert.equal(await p6.locator('#tv-keep-awake-video').count(), 0);
     await c6.close();
+  });
+
+  await check('履歴から前の版を表示して再投稿できる', async () => {
+    await page.click('#history');
+    await page.waitForSelector('#history-list button');
+    assert.ok(await page.locator('#history-list button').count() >= 1);
+    await page.locator('#history-list button').first().click();
+    await page.waitForSelector('#history-repost:not([hidden])');
+    await page.click('#history-repost');
+    await statusIs(page, '再投稿しました');
   });
 
   console.log(`\n${results.length} e2e checks passed`);

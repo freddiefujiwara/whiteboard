@@ -17,7 +17,7 @@ function makeEnv(opts={}){
   listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;}};
  const docListeners=[];
  const document={hidden:false,body:{dataset:{},appendChild:el=>{env.appended=el;}},
-  createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',
+  createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',listeners:{},addEventListener(e,f){this.listeners[e]=f;},
    appendChild(c){this.children.push(c);},replaceChildren(...c){this.children=c;}}),
   execCommand:opts.execCopy||(()=>true),
   getElementById:el,
@@ -58,7 +58,7 @@ function makeEnv(opts={}){
   FabricImage:class{constructor(im,o){this.im=im;Object.assign(this,o);}},
   PptxGenJS:class{},
   saveBoardAsPptx:opts.save||(async()=>{}),
-  google:opts.google,
+  google:opts.google,indexedDB:opts.indexedDB,
  };
  env.els=els;env.timers=timers;env.intervals=intervals;env.storage=storage;env.fetches=fetches;env.docListeners=docListeners;
  return env;
@@ -549,4 +549,72 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  const throwApp=createApp(throwing);
  throwing.els['keep-awake'].listeners.click();
  assert.equal(throwApp.keepAwake.enabled,true);throwApp.keepAwake.stop();
+});
+
+test('history: save on receive, list, preview, repost',async()=>{
+ const data=new Map();
+ const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
+ const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request();}};
+ const db={createObjectStore:()=>store,transaction:()=>({objectStore:()=>store})};
+ const indexedDB={open:()=>{const r={result:db};queueMicrotask(()=>{r.onupgradeneeded();r.onsuccess();});return r;}};
+ const bodies=[];let repostOk=true;
+ const env=makeEnv({indexedDB,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{bodies.push(o?.body||'');
+  if(o?.body?.includes('write_view'))return {ok:true,json:async()=>repostOk?{ok:true,rev:'99'}:{ok:false}};
+  return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'最初の図')})};}
+ const app=createApp(env);await flush();
+ assert.equal(env.els.history.hidden,false);
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'次の図')})});await flush();
+ assert.equal(data.size,2);
+ await env.els.history.listeners.click();await flush();
+ assert.equal(env.els['history-panel'].hidden,false);
+ assert.equal(env.els['history-list'].children.length,2);
+ await env.els['history-list'].children[1].listeners.click();await flush();
+ assert.equal(texts(env)[0],'最初の図');
+ assert.equal(env.els['history-repost'].hidden,false);
+ await env.els['history-repost'].listeners.click();await flush();
+ assert.ok(bodies.some(b=>b.includes('write_view')));
+ assert.equal(app.getState().rev,'99');
+ assert.equal(env.els.status.textContent,'再投稿しました');
+ // toggle closed, empty history, repost without selection/failure
+ await env.els.history.listeners.click();await flush();
+ assert.equal(env.els['history-panel'].hidden,false);
+ await env.els.history.listeners.click();
+ assert.equal(env.els['history-panel'].hidden,true);
+ const env2=makeEnv({endpoint:'',clientId:''});
+ createApp(env2);
+ await env2.els.history.listeners.click();await flush();
+ assert.equal(env2.els['history-list'].textContent,'履歴なし');
+ await env2.els['history-repost'].listeners.click();
+ assert.equal(env2.els.status.textContent,'再投稿できません');
+ // repost failure
+ repostOk=false;
+ await env.els['history-repost'].listeners.click();await flush();
+ assert.equal(env.els.status.textContent,'再投稿失敗');
+ // history store failure is swallowed on save and list
+ const badIdb={open:()=>{const r={};queueMicrotask(()=>{r.error=new Error('x');r.onerror();});return r;}};
+ const env3=makeEnv({indexedDB:badIdb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env3.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
+ createApp(env3);await flush();
+ await env3.els.history.listeners.click();await flush();
+ assert.equal(env3.els['history-list'].textContent,'履歴なし');
+ // selected but not logged in / no view token
+ for(const withAuth of [false,true]){
+  const d2=new Map();const rq=r=>{const q={result:r};queueMicrotask(()=>q.onsuccess());return q;};
+  const st={getAll:()=>rq([...d2.values()]),put:e=>{d2.set(e.hash,e);return rq(e.hash);},delete:h=>{d2.delete(h);return rq();}};
+  const db2={createObjectStore:()=>st,transaction:()=>({objectStore:()=>st})};
+  const idb2={open:()=>{const q={result:db2};queueMicrotask(()=>{q.onupgradeneeded();q.onsuccess();});return q;}};
+  const e4=makeEnv({indexedDB:idb2,endpoint:withAuth?'https://example.invalid/exec':'',clientId:withAuth?'cid':''});
+  if(withAuth){const cap={};e4.google=googleOk(e4,cap);
+   e4.fetch=async()=>({ok:true,json:async()=>({ok:true})});
+   createApp(e4);await cap.init.callback({credential:'x'});await flush();
+  }else createApp(e4);
+  // seed one entry directly then list/preview/repost
+  const {makeEntry}=await import('../history.mjs');
+  const entry=makeEntry(tb(1,'種図'),1,1);d2.set(entry.hash,entry);
+  await e4.els.history.listeners.click();await flush();
+  await e4.els['history-list'].children[0].listeners.click();await flush();
+  await e4.els['history-repost'].listeners.click();
+  assert.equal(e4.els.status.textContent,'再投稿できません');
+ }
 });
