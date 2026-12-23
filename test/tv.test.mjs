@@ -174,16 +174,43 @@ test('initialKeepAwake: stored wins, TV default on, PC/phone off; startKeepAwake
 
 test('fullscreen only when requested, exits on stop, failures swallowed',async()=>{
  let req=0,exit=0;
- const env=makeEnv({navigator:{userAgent:'iPhone'}});
+ const env=makeEnv({search:'?tv=1',navigator:{userAgent:'iPhone'}});
  env.document.documentElement={requestFullscreen:async()=>{req++;}};
  env.document.fullscreenElement={};env.document.exitFullscreen=async()=>{exit++;};
  const keep=startKeepAwake(env,{fullscreen:true});await flush();
  assert.equal(req,1);keep.stop();await flush();assert.equal(exit,1);
- const env2=makeEnv({navigator:{}});
+ const env2=makeEnv({search:'?tv=1',navigator:{}});
  env2.document.documentElement={requestFullscreen:()=>Promise.reject(Error('no'))};
  env2.document.fullscreenElement=null;env2.document.exitFullscreen=async()=>{exit++;};
  const k2=startKeepAwake(env2,{fullscreen:true});await flush();k2.stop();await flush();
  assert.equal(exit,1);
- const env3=makeEnv({navigator:{}});
+ const env3=makeEnv({search:'?tv=1',navigator:{}});
  const k3=startKeepAwake(env3,{fullscreen:true});k3.stop();
+});
+
+test('PC/phone keep-awake: Wake Lock only, no video/timer/fullscreen',async()=>{
+ let wake=0,req=0,exit=0,releases=0;
+ const env=makeEnv({navigator:{userAgent:'Mozilla/5.0 (iPhone) Safari',
+  wakeLock:{request:async()=>{wake++;return {release:async()=>{releases++;}};}}}});
+ env.document.documentElement={requestFullscreen:async()=>{req++;}};
+ env.document.fullscreenElement={};env.document.exitFullscreen=async()=>{exit++;};
+ const keep=startKeepAwake(env,{fullscreen:true});await flush();
+ assert.equal(keep.enabled,true);
+ assert.equal(wake,1);
+ assert.equal(env.created.length,0);
+ assert.equal(env.intervals.length,0);
+ assert.equal(env.document.body.children.length,0);
+ assert.equal(req,0);
+ // hidden/visible: no video to pause, wake lock re-acquired after release
+ env.document.hidden=true;env.listeners.visibilitychange();
+ env.document.hidden=false;env.listeners.visibilitychange();await flush();
+ keep.stop();await flush();
+ assert.equal(exit,0);
+ assert.equal(releases,1);
+ assert.equal(env.cleared,undefined);
+});
+test('PC keep-awake without location still works',async()=>{
+ const env=makeEnv({navigator:{userAgent:'PC'}});delete env.location;
+ const keep=startKeepAwake(env);await flush();
+ assert.equal(keep.enabled,true);assert.equal(env.created.length,0);keep.stop();
 });

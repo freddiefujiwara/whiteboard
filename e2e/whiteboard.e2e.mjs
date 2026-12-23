@@ -359,7 +359,8 @@ try {
     await p6.click('#keep-awake');
     assert.equal(await p6.locator('#keep-awake').textContent(), '☀ ON');
     assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), '1');
-    assert.equal(await p6.locator('#tv-keep-awake-video').count(), 1);
+    assert.equal(await p6.locator('#tv-keep-awake-video').count(), 0); // PC/phone: Wake Lock only
+    assert.equal(await p6.evaluate(() => document.fullscreenElement), null);
     const oneLine = await p6.evaluate(() => {
       const h = document.querySelector('header');
       const tops = [...h.querySelectorAll('strong,#status,button:not([hidden])')].map(el => Math.round(el.getBoundingClientRect().top));
