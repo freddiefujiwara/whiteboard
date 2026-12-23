@@ -624,3 +624,30 @@ test('history arrows: navigate, background sync, retry',async()=>{
  resolvers[1]();await flush();
  await p1;await p2;
 });
+
+test('landscape and portrait boards fit both viewport orientations and retain text alignment', async()=>{
+ const env=makeEnv({endpoint:'',clientId:''});
+ const app=createApp(env);
+ const scene=orientation=>({schema:1,demo:true,orientation,objects:[
+  {id:'t',type:'text',x:60,y:40,w:150,h:20,color:'#111111',text:'test'}
+ ]});
+ for(const orientation of ['landscape','portrait',undefined]){
+  await app.draw(scene(orientation));
+  const [bw,bh]=orientation==='portrait'?[675,1200]:[1200,675];
+  for(const [w,h] of [[390,810],[1280,720]]){
+   Object.assign(env.els.stage,{clientWidth:w,clientHeight:h}); app.fit();
+   const r=Math.min(w/bw,h/bh),ox=(w-bw*r)/2,oy=(h-bh*r)/2;
+   assert.deepEqual(env.canvas.vp,[r,0,0,r,ox,oy]);
+   const style=env.els['text-layer'].children[0].style;
+   assert.equal(style.left,`${ox+60*r}px`);
+   assert.equal(style.top,`${oy+40*r}px`);
+   assert.equal(style.fontSize,`${20*r}px`);
+  }
+ }
+ await app.draw(scene('portrait'));
+ assert.equal(env.canvas.vp[0],Math.min(1280/675,720/1200));
+ await assert.rejects(()=>app.draw(scene('diagonal')),/invalid orientation/);
+ assert.equal(app.getState().currentBoard.orientation,'portrait');
+ await app.draw(scene(undefined));
+ assert.equal(env.canvas.vp[0],Math.min(1280/1200,720/675));
+});

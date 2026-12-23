@@ -3,10 +3,12 @@ import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry} from './history.mjs';
+import {boardDimensions} from './board-size.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
-const root=document.getElementById('stage'), status=document.getElementById('status'), textLayer=document.getElementById('text-layer'), WIDTH=1200,HEIGHT=675;
+const root=document.getElementById('stage'), status=document.getElementById('status'), textLayer=document.getElementById('text-layer');
+let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
@@ -77,14 +79,18 @@ async function element(o){
 }
 async function draw(scene){
  if(scene?.schema!==1||scene.demo!==true||!Array.isArray(scene.objects)||scene.objects.length>50)throw Error('invalid scene');
+ const dimensions=boardDimensions(scene);
  const list=await Promise.all(scene.objects.map(async o=>{
   const sig=JSON.stringify(o),saved=old.get(o.id);return [o.id,saved?.sig===sig?saved:{sig,obj:await element(o)}];
  }));
- currentBoard=scene;canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);canvas.renderAll();
+ const changed=WIDTH!==dimensions.width;
+ WIDTH=dimensions.width;HEIGHT=dimensions.height;
+ currentBoard=scene;canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);
  textEls=scene.objects.filter(o=>o.type==='text'&&o.text).map(o=>{
   const el=document.createElement('div');el.className='wb-text';el.textContent=o.text;return {el,o};
  });
- textLayer.replaceChildren(...textEls.map(t=>t.el));layoutTextLayer();
+ textLayer.replaceChildren(...textEls.map(t=>t.el));
+ if(changed)fit();else{canvas.renderAll();layoutTextLayer();}
 }
 function delay(){return errors>2?2000:500;}
 async function poll(){

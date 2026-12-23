@@ -300,6 +300,28 @@ try {
     checkAspect(await aspect(1280, 800));
   });
 
+  await check('縦長資料がスマホ・PCに収まり縦横の変更も反映される', async () => {
+    state.rev = 12; state.board = {schema: 1, demo: true, orientation: 'portrait', objects: [
+      {id:'bg', type:'rect', x:0,y:0,w:675,h:1200,color:'#ffffff'},
+      text('title',60,40,150,20,'縦長テスト'),
+      text('bottom',60,1100,500,25,'最後の行'),
+    ]};
+    await emit(12,state.board); await waitText(page,'縦長テスト');
+    for(const [w,h] of [[390,844],[1280,800]]){
+      const m=await aspect(w,h);
+      const scale=Math.min(m.stageW/675,m.stageH/1200);
+      assert.ok(Math.abs(m.elW-150*scale)<2);
+      assert.ok(Math.abs(m.left-(60*scale+(m.stageW-675*scale)/2))<2);
+      assert.ok(Math.abs(m.top-(40*scale+(m.stageH-1200*scale)/2))<2);
+      assert.ok(Math.abs(m.font-20*scale)<1);
+      assert.ok(await page.evaluate(()=>{
+        const a=document.querySelector('#stage').getBoundingClientRect();
+        const b=document.querySelectorAll('.wb-text')[1].getBoundingClientRect();
+        return b.top>=a.top&&b.bottom<=a.bottom+1&&b.right<=a.right+1;
+      }));
+    }
+  });
+
   await check('新版があると更新通知が出て、押すと再読み込みされる', async () => {
     state.buildVer = 'abcdef0123456789abcd';
     await page.waitForTimeout(5200); // checkVersion throttles to 5s

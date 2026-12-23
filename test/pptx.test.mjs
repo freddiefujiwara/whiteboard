@@ -78,3 +78,12 @@ test('header button exists, starts hidden, and is wired in the viewer', () => {
   assert.match(source, /pptx-save/);
   assert.match(source, /saveBoardAsPptx/);
 });
+
+test('portrait PPTX uses a portrait layout and keeps coordinates editable', async()=>{
+ const a=fakePptx();
+ await saveBoardAsPptx({...board,orientation:'portrait'},a.Fake);
+ assert.deepEqual(a.calls[0],['layout',{name:'WB_9x16',width:SLIDE_H,height:SLIDE_W}]);
+ assert.deepEqual(a.calls[1],['useLayout','WB_9x16']);
+ assert.ok(Math.abs(a.calls[2][2].x-1.3333)<0.001);
+ assert.throws(()=>addBoardSlide(new a.Fake(),{...board,orientation:'invalid'}),/invalid orientation/);
+});
