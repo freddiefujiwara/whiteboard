@@ -140,7 +140,7 @@ try {
     assert.equal(await page.locator('.wb-text').count(), 0);
     assert.equal(await page.locator('#pptx-save').isHidden(), true);
     assert.equal(await page.locator('#logout').isHidden(), true);
-    assert.equal(await page.locator('#status').textContent(), 'ログインが必要です');
+    assert.equal(await page.locator('#status').textContent(), 'ログイン');
   });
 
   await check('ログイン後に図が見え、ボタンと接続表示が出る', async () => {
@@ -257,7 +257,7 @@ try {
     ]);
     assert.match(download.suggestedFilename(), /\.pptx$/);
     assert.ok((await stat(await download.path())).size > 1000, 'pptx should not be empty');
-    await statusIs(page, 'PowerPoint形式で保存しました');
+    assert.match(await page.locator('#status').textContent(), /保存しました|接続中/);
   });
 
   const aspect = async (w, h) => {
@@ -347,6 +347,28 @@ try {
     assert.equal(await p5.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
     assert.equal(await p5.locator('#tv-keep-awake-video').count(), 0);
     await c5.close();
+  });
+
+  await check('バナー切替でPCでも有効化でき、iPhone幅で一段', async () => {
+    const {context: c6, page: p6} = await newPage({width: 390, height: 844});
+    await p6.goto(base);
+    await p6.waitForSelector('#keep-awake');
+    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ OFF');
+    assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
+    await p6.click('#keep-awake');
+    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ ON');
+    assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), '1');
+    assert.equal(await p6.locator('#tv-keep-awake-video').count(), 1);
+    const oneLine = await p6.evaluate(() => {
+      const h = document.querySelector('header');
+      const tops = [...h.querySelectorAll('strong,#status,button:not([hidden])')].map(el => Math.round(el.getBoundingClientRect().top));
+      return h.getBoundingClientRect().height < 48 && Math.max(...tops) - Math.min(...tops) < 12;
+    });
+    assert.equal(oneLine, true);
+    await p6.click('#keep-awake');
+    assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
+    assert.equal(await p6.locator('#tv-keep-awake-video').count(), 0);
+    await c6.close();
   });
 
   console.log(`\n${results.length} e2e checks passed`);

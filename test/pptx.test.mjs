@@ -74,7 +74,7 @@ test('saves a 16:9 pptx with the default and a custom file name', async () => {
 });
 
 test('header button exists, starts hidden, and is wired in the viewer', () => {
-  assert.match(html, /id="pptx-save"[^>]*hidden[^>]*>PowerPoint形式で保存</);
+  assert.match(html, /id="pptx-save"[^>]*hidden[^>]*>PPT</);
   assert.match(source, /pptx-save/);
   assert.match(source, /saveBoardAsPptx/);
 });

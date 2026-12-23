@@ -1,7 +1,7 @@
 import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
-import {startTvKeepAwake} from './tv.mjs';
+import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
@@ -105,8 +105,8 @@ async function poll(){
    data.revision=rev;
    reportTiming(rev,requested,received,drawn);
   }
-  errors=0;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');
- }catch{errors++;if(!sseHealthy)status.textContent='接続を再確認中';}
+  errors=0;status.textContent=rev?'接続中':'取得中';
+ }catch{errors++;if(!sseHealthy)status.textContent='再接続中';}
  finally{inFlight--;}
 }
 
@@ -115,7 +115,7 @@ function showAuthed(){
  document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;
 }
 async function onCredential(resp){
- status.textContent='ログイン確認中';
+ status.textContent='確認中';
  try{
   const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'auth',credential:resp.credential})});
   const j=await r.json();
@@ -123,42 +123,53 @@ async function onCredential(resp){
   document.getElementById('login').hidden=true;showAuthed();
   realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{} linked=true; last=Date.now();
   connectSse(); poll();
- }catch{status.textContent='ログインできませんでした';}
+ }catch{status.textContent='ログイン失敗';}
 }
 function connectSse(){
  if(!realtime?.endpoint)return;
  const u=new URL(realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
  u.searchParams.set('t',realtime.viewToken);
  const es=new EventSource(u);
- es.onopen=()=>{sseHealthy=true;status.textContent='接続中 · '+(rev?'最新の図を表示':'初回取得中');};
+ es.onopen=()=>{sseHealthy=true;status.textContent=rev?'接続中':'取得中';};
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
-   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);sseHealthy=true;rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中 · 最新の図を表示';reportTiming(rev,received,received,performance.now());}
+   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);sseHealthy=true;rev=j.rev;last=Date.now();document.body.dataset.revision=rev;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
  es.onerror=()=>{sseHealthy=false;es.close();setTimeout(connectSse,3000);};
 }
 function startLogin(){
  const box=document.getElementById('login'); box.hidden=false;
- status.textContent='ログインが必要です';
+ status.textContent='ログイン';
  const init=()=>{env.google.accounts.id.initialize({client_id:window.GOOGLE_CLIENT_ID,callback:onCredential});
   env.google.accounts.id.renderButton(document.getElementById('gbtn'),{theme:'outline',size:'large'});
   env.google.accounts.id.prompt();};
  if(env.google?.accounts?.id)init(); else setTimeout(startLogin,300);
 }
 new ResizeObserver(fit).observe(root);fit();
-// TV only (?tv=1 or TV user agent); PC/phone get no timer or video.
-const keepAwake=startTvKeepAwake({document,navigator:env.navigator??window.navigator??{},location,setInterval,clearInterval});
+// Default: TV on, PC/phone off (no side effects); banner toggle can enable anywhere.
+const kaEnv={document,navigator:env.navigator??window.navigator??{},location,setInterval,clearInterval};
+let storedKa=null;try{storedKa=localStorage.getItem('wb-keep-awake');}catch{}
+let keepAwake=initialKeepAwake({stored:storedKa,userAgent:kaEnv.navigator.userAgent,search:location.search})?startKeepAwake(kaEnv):{enabled:false,stop(){}};
+const kaBtn=document.getElementById('keep-awake');
+const renderKa=()=>{kaBtn.textContent=keepAwake.enabled?'☀ ON':'☀ OFF';kaBtn.setAttribute('aria-pressed',String(keepAwake.enabled));};
+renderKa();
+kaBtn.addEventListener('click',()=>{
+ if(keepAwake.enabled){keepAwake.stop();keepAwake={enabled:false,stop(){}};}
+ else keepAwake=startKeepAwake(kaEnv);
+ try{localStorage.setItem('wb-keep-awake',keepAwake.enabled?'1':'0');}catch{}
+ renderKa();
+});
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
 let saved=null;try{saved=JSON.parse(localStorage.getItem('wb-session')||'null');}catch{}
 const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
 if(magicToken&&window.BOARD_ENDPOINT){
- status.textContent='ログイン確認中';
+ status.textContent='確認中';
  fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
   .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();showAuthed();connectSse();poll();})
   .catch(()=>startLogin());
 }else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();showAuthed();connectSse();poll();}
-else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='公開先が未設定です';
+else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='未設定';
 
 const update=document.getElementById('update-board');
 const buildVersion=doc=>doc.querySelector('meta[name="whiteboard-build"]')?.content;
@@ -192,11 +203,11 @@ if(validBuild(currentBuild)){
 document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
 
 document.getElementById('pptx-save').addEventListener('click',async()=>{
- if(!currentBoard){status.textContent='保存できる図がまだありません';return;}
- try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='PowerPoint形式で保存しました';}
- catch{status.textContent='PowerPoint形式で保存できませんでした';}
+ if(!currentBoard){status.textContent='図がありません';return;}
+ try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='保存しました';}
+ catch{status.textContent='保存失敗';}
 });
-return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,keepAwake,
+return {fit,draw,poll,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,get keepAwake(){return keepAwake;},
  getState:()=>({rev,linked,errors,currentBoard,last,inFlight})};
 }
 

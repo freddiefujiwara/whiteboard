@@ -14,7 +14,7 @@ function makeEnv(opts={}){
  const els={};
  const el=id=>els[id]??={id,hidden:id!=='stage',textContent:'',clientWidth:1200,clientHeight:675,children:[],style:{},
   appendChild(c){this.children.push(c);},replaceChildren(...c){this.children=c;},
-  listeners:{},addEventListener(e,f){this.listeners[e]=f;}};
+  listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;}};
  const docListeners=[];
  const document={hidden:false,body:{dataset:{},appendChild:el=>{env.appended=el;}},
   createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',
@@ -70,7 +70,7 @@ const googleOk=(env,capture={})=>({accounts:{id:{
 test('no endpoint configured shows unconfigured status',()=>{
  const env=makeEnv({endpoint:'',clientId:''});
  createApp(env);
- assert.equal(env.els.status.textContent,'公開先が未設定です');
+ assert.equal(env.els.status.textContent,'未設定');
 });
 
 test('login flow: prompt, credential success and failure',async()=>{
@@ -93,7 +93,7 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(app.getState().rev,'1');
  authOk=false;
  await app.onCredential({credential:'bad'});
- assert.equal(env.els.status.textContent,'ログインできませんでした');
+ assert.equal(env.els.status.textContent,'ログイン失敗');
 });
 
 test('login waits for google script then retries',async()=>{
@@ -129,7 +129,7 @@ test('session restore and broken storage',async()=>{
 
  const env2=makeEnv({endpoint:'',clientId:'',storageThrow:true});
  createApp(env2);
- assert.equal(env2.els.status.textContent,'公開先が未設定です');
+ assert.equal(env2.els.status.textContent,'未設定');
 });
 
 test('sse message, invalid message, error reconnect',async()=>{
@@ -188,12 +188,12 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
   return {ok:true,json:async()=>fail?{ok:false,error:'login required'}:{ok:true,rev:'6',board}};
  };
  const app=createApp(env);await flush();
- assert.equal(env.els.status.textContent,'接続を再確認中');
+ assert.equal(env.els.status.textContent,'再接続中');
  env.es.onopen();
- assert.equal(env.els.status.textContent,'接続中 · 初回取得中');
+ assert.equal(env.els.status.textContent,'取得中');
  await env.es.onmessage({data:JSON.stringify({rev:'5',board})});
  await app.poll();
- assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ assert.equal(env.els.status.textContent,'接続中');
  assert.equal(app.getState().rev,'5');
  const [url,options,body]=env.fetches.at(-1);
  assert.equal(url,'https://example.invalid/exec');
@@ -201,13 +201,13 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
  assert.deepEqual(body,{action:'read_view',token:'vt',after:'5'});
  env.es.onerror();
  await app.poll();
- assert.equal(env.els.status.textContent,'接続を再確認中');
+ assert.equal(env.els.status.textContent,'再接続中');
  assert.equal(app.getState().rev,'5');
  fail=false;await app.poll();
  assert.equal(app.getState().rev,'6');
- assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ assert.equal(env.els.status.textContent,'接続中');
  env.es.onopen();
- assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ assert.equal(env.els.status.textContent,'接続中');
 });
 test('poll rejects non-http endpoint and timing fetch failure is swallowed',async()=>{
  const key='b'.repeat(40);
@@ -215,7 +215,7 @@ test('poll rejects non-http endpoint and timing fetch failure is swallowed',asyn
  env.window.BOARD_ENDPOINT='ftp://example.invalid/exec';
  env.fetch=async()=>{throw Error('down');};
  const app=createApp(env);await flush();
- assert.equal(env.els.status.textContent,'接続を再確認中');
+ assert.equal(env.els.status.textContent,'再接続中');
  app.reportTiming('1',0,1,2);await flush();
 });
 
@@ -285,10 +285,10 @@ test('logout and pptx save wiring',async()=>{
  env.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
  createApp(env);await flush();
  await env.els['pptx-save'].listeners.click();
- assert.equal(env.els.status.textContent,'PowerPoint形式で保存しました');
+ assert.equal(env.els.status.textContent,'保存しました');
  saveMode='fail';
  await env.els['pptx-save'].listeners.click();
- assert.equal(env.els.status.textContent,'PowerPoint形式で保存できませんでした');
+ assert.equal(env.els.status.textContent,'保存失敗');
  env.els.logout.listeners.click();
  assert.equal(cap.disabled,true);
  assert.equal(env.location.reloads,1);
@@ -297,7 +297,7 @@ test('logout and pptx save wiring',async()=>{
  const env2=makeEnv({endpoint:'',clientId:''});
  createApp(env2);
  await env2.els['pptx-save'].listeners.click();
- assert.equal(env2.els.status.textContent,'保存できる図がまだありません');
+ assert.equal(env2.els.status.textContent,'図がありません');
  // logout without google / storage throwing
  const env3=makeEnv({endpoint:'',clientId:'',removeThrow:true});
  env3.google=undefined;
@@ -336,7 +336,7 @@ test("remaining branches: no timing key, empty poll, sse without board",async()=
  const env=makeEnv({storage:{"wb-session":JSON.stringify({endpoint:"https://example.invalid/wb/",viewToken:"vt"})}});
  env.fetch=async()=>({ok:true,json:async()=>({ok:true})});
  const app=createApp(env);await flush();
- assert.equal(env.els.status.textContent,"接続中 · 初回取得中");
+ assert.equal(env.els.status.textContent,"取得中");
  app.reportTiming("1",0,1,2);
  await env.es.onmessage({data:JSON.stringify({rev:"9"})});
  await env.es.onmessage({data:JSON.stringify({rev:"5",board})});
@@ -395,7 +395,7 @@ test('failed login keeps the board hidden and the login box visible',async()=>{
  env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
  createApp(env);
  await cap.init.callback({credential:'bad'});await flush();
- assert.equal(env.els.status.textContent,'ログインできませんでした');
+ assert.equal(env.els.status.textContent,'ログイン失敗');
  assert.equal(env.els.login.hidden,false);
  assert.equal(env.els.logout.hidden,true);
  assert.equal(env.els['pptx-save'].hidden,true);
@@ -409,7 +409,7 @@ test('failed magic link falls back to normal login without a board',async()=>{
  createApp(env);await flush();
  assert.equal(env.els.login.hidden,false);
  assert.equal(env.els.logout.hidden,true);
- assert.equal(env.els.status.textContent,'ログインが必要です');
+ assert.equal(env.els.status.textContent,'ログイン');
  assert.ok(cap.btn);
  assert.deepEqual(texts(env),[]);
 });
@@ -449,7 +449,7 @@ test('sse accepts a 50-object board and an empty board',async()=>{
  assert.deepEqual(texts(env),[]);
  assert.equal(env.canvas.objects.length,0);
  assert.equal(app.getState().rev,'10');
- assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ assert.equal(env.els.status.textContent,'接続中');
 });
 
 test('unchanged poll keeps polling without redrawing',async()=>{
@@ -464,7 +464,7 @@ test('unchanged poll keeps polling without redrawing',async()=>{
  assert.equal(env.els['text-layer'].children[0],mark);
  assert.equal(env.canvas.renders,renders);
  assert.equal(env.document.body.dataset.revision,'4');
- assert.equal(env.els.status.textContent,'接続中 · 最新の図を表示');
+ assert.equal(env.els.status.textContent,'接続中');
 });
 
 test('text layer keeps long and markup-like text as plain text',async()=>{
@@ -489,7 +489,7 @@ test('pptx save can be repeated and same build shows no update notice',async()=>
  await env.els['pptx-save'].listeners.click();
  await env.els['pptx-save'].listeners.click();
  assert.equal(saves,2);
- assert.equal(env.els.status.textContent,'PowerPoint形式で保存しました');
+ assert.equal(env.els.status.textContent,'保存しました');
  assert.equal(env.els['update-board'].hidden,true);
 });
 
@@ -513,7 +513,7 @@ test('TV keep-awake only on TV; PC/phone unaffected',async()=>{
  const pc=makeEnv({endpoint:'',clientId:''});
  const pcApp=createApp(pc);
  assert.equal(pcApp.keepAwake.enabled,false);
- assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);
+ assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);app.keepAwake.stop();
  assert.equal(pc.intervals.length,0);
  const tv=makeEnv({endpoint:'',clientId:'',search:'?tv=1',
   navigator:{userAgent:'Mozilla/5.0 (SMART-TV; Linux; Tizen)'}});
@@ -523,4 +523,30 @@ test('TV keep-awake only on TV; PC/phone unaffected',async()=>{
  assert.equal(tv.document.body.dataset.tvKeepAwake,'1');
  assert.equal(tv.intervals.length,1);
  tvApp.keepAwake.stop();
+});
+test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
+ const pc=makeEnv({endpoint:'',clientId:''});
+ pc.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
+ const app=createApp(pc);
+ assert.equal(app.keepAwake.enabled,false);
+ assert.equal(pc.els['keep-awake'].textContent,'☀ OFF');
+ assert.equal(pc.els['keep-awake'].attrs['aria-pressed'],'false');
+ pc.els['keep-awake'].listeners.click();
+ assert.equal(app.keepAwake.enabled,true);
+ assert.equal(pc.els['keep-awake'].textContent,'☀ ON');
+ assert.equal(pc.document.body.dataset.tvKeepAwake,'1');
+ pc.els['keep-awake'].listeners.click();
+ assert.equal(app.keepAwake.enabled,false);
+ assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);app.keepAwake.stop();
+ const stored=makeEnv({endpoint:'',clientId:'',storage:{'wb-keep-awake':'1'}});
+ stored.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
+ const storedApp=createApp(stored);
+ assert.equal(storedApp.keepAwake.enabled,true);storedApp.keepAwake.stop();
+ const off=makeEnv({endpoint:'',clientId:'',search:'?tv=1',storage:{'wb-keep-awake':'0'}});
+ const offApp=createApp(off);assert.equal(offApp.keepAwake.enabled,false);offApp.keepAwake.stop();
+ const throwing=makeEnv({endpoint:'',clientId:'',storageThrow:true,setThrow:true});
+ throwing.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
+ const throwApp=createApp(throwing);
+ throwing.els['keep-awake'].listeners.click();
+ assert.equal(throwApp.keepAwake.enabled,true);throwApp.keepAwake.stop();
 });

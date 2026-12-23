@@ -16,9 +16,16 @@ export function isTv({userAgent='',search=''}={}){
  return TV_UA.test(userAgent);
 }
 
+export function initialKeepAwake({stored,userAgent='',search=''}={}){
+ return stored==='1'||(stored!=='0'&&isTv({userAgent,search}));
+}
 export function startTvKeepAwake(env){
- const {document,navigator={},location,setInterval,clearInterval}=env;
+ const {navigator={},location}=env;
  if(!isTv({userAgent:navigator.userAgent,search:location.search}))return {enabled:false,stop(){}};
+ return startKeepAwake(env);
+}
+export function startKeepAwake(env){
+ const {document,navigator={},setInterval,clearInterval}=env;
  document.body.dataset.tvKeepAwake='1';
  let sentinel=null,stopped=false,on=false;
  async function acquire(){
@@ -56,7 +63,7 @@ export function startTvKeepAwake(env){
  acquire();play();
  return {enabled:true,stop(){
   if(stopped)return;
-  stopped=true;clearInterval(timer);
+  stopped=true;clearInterval(timer);delete document.body.dataset.tvKeepAwake;
   document.removeEventListener?.('visibilitychange',onVisibility);
   video.pause?.();video.remove?.();dot.remove?.();
   sentinel?.release?.()?.catch?.(()=>{});

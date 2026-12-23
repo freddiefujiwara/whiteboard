@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {isTv,startTvKeepAwake,TV_TICK_MS} from '../tv.mjs';
+import {isTv,startTvKeepAwake,startKeepAwake,initialKeepAwake,TV_TICK_MS} from '../tv.mjs';
 
 const flush=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
 
@@ -159,4 +159,15 @@ test('TV stopped before wake lock resolves does not re-acquire',async()=>{
  await flush();
  assert.equal(keep.enabled,true);
  assert.equal(released,1);
+});
+
+test('initialKeepAwake: stored wins, TV default on, PC/phone off; startKeepAwake forces on',()=>{
+ assert.equal(initialKeepAwake({stored:'1'}),true);
+ assert.equal(initialKeepAwake({stored:'0',search:'?tv=1'}),false);
+ assert.equal(initialKeepAwake({stored:null,search:'?tv=1'}),true);
+ assert.equal(initialKeepAwake({}),false);
+ const env=makeEnv({navigator:{userAgent:'iPhone'}});
+ const keep=startKeepAwake(env);
+ assert.equal(keep.enabled,true);keep.stop();
+ assert.equal(env.document.body.dataset.tvKeepAwake,undefined);
 });
