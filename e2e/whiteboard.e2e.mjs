@@ -135,6 +135,46 @@ const server = createServer((req, res) => {
       });
       return;
     }
+    if(url.searchParams.get('page')==='magic'){
+      // Stand-in for the GAS-served key screen (real page is unit-tested
+      // in whiteboard-gas): same header, session from the fragment.
+      res.setHeader('content-type','text/html');
+      res.end(`<!doctype html><html lang="ja"><head><meta charset="UTF-8"><style>
+        *{box-sizing:border-box}body{margin:0}.wb-header{display:flex;align-items:center;height:42px;padding:4px 8px;background:#fff}
+        .wb-tabs{display:flex;gap:3px}.tab{width:32px;height:30px;display:inline-flex;align-items:center;justify-content:center}
+        </style></head><body><header class="wb-header"><nav class="wb-tabs">
+        <a class="tab" href="/">表示</a><a class="tab" href="/post/">投稿</a>
+        <a class="tab" href="#" aria-current="page">鍵</a></nav><span id="status">準備中</span></header>
+        <main><h1>マジックリンク管理</h1><section id="management" hidden><h2 id="state"></h2>
+        <button id="copy-link">マジックリンクをコピー</button>
+        <button id="issue">発行</button><button id="rotate">再発行</button><button id="revoke">無効化</button>
+        </section></main><script>
+        var session=new URLSearchParams(location.hash.slice(1)).get('session');
+        history.replaceState(null,'',location.pathname+location.search);
+        var token=null;
+        function el(id){return document.getElementById(id)}
+        function refresh(){el('management').hidden=!session;el('state').textContent=token?'発行済み':'未発行';
+          el('copy-link').disabled=!token;el('issue').disabled=!!token;
+          el('rotate').disabled=!token;el('revoke').disabled=!token}
+        function request(action,fields){var body={action:action,sessionToken:session};
+          for(var k in fields||{})body[k]=fields[k];
+          return fetch('/gas',{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)})
+            .then(r=>r.json()).then(d=>{if(!d.ok)throw Error(d.error);return d})}
+        function accept(r){token=r.active?r.token:null}
+        request('magic_admin_status').then(r=>{accept(r);el('status').textContent='認証済み';refresh()})
+          .catch(()=>{session=null;el('status').textContent='管理できません';refresh()});
+        el('copy-link').addEventListener('click',()=>{navigator.clipboard.writeText(location.origin+'/#magic='+token)
+          .then(()=>{el('status').textContent='リンクをコピーしました'})});
+        ['issue','rotate','revoke'].forEach(a=>el(a).addEventListener('click',()=>{
+          if(a!=='issue'&&!confirm('続けますか？'))return;
+          var fields={expectedToken:token};
+          if(a!=='revoke')fields.newToken=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
+          request('magic_admin_'+a,fields).then(r=>{accept(r);
+            el('status').textContent=a==='revoke'?'リンクを無効化しました':'リンクを発行しました';refresh()});
+        }));
+        </script></body></html>`);
+      return;
+    }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ok: false, error: 'login required'}));
     return;
@@ -600,8 +640,9 @@ try {
       await p.waitForSelector('#dummy-login');
       assert.deepEqual(await headerBox(),postHeader);
       assert.match(await p.locator('#status').textContent(),/Googleログインが必要です/);
-      assert.equal(await p.locator('#management').isHidden(),true);
-      await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
+      assert.equal(await p.locator('#management').count(),0);
+      await p.click('#dummy-login');await p.waitForURL(/\/gas\?page=magic/);await p.waitForSelector('#management:not([hidden])');
+      assert.equal(Math.round((await p.locator('header').boundingBox()).height),42);
       await p.click('#copy-link');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクをコピーしました');
       assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),base+'#magic='+adminToken);
@@ -626,7 +667,7 @@ try {
       await p.click('#issue');await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
       assert.match(adminToken,/^[a-f0-9]{64}$/);
       const authCount=state.counts.auth;
-      await p.reload();await p.waitForSelector('#management:not([hidden])');
+      await p.goto(base+'magic/');await p.waitForURL(/\/gas\?page=magic/);await p.waitForSelector('#management:not([hidden])');
       assert.equal(await p.locator('a[aria-current="page"]').textContent(),'鍵');
       // The same owner session persists across reloads and route changes.
       await p.getByRole('link',{name:'表示'}).click();
@@ -634,13 +675,14 @@ try {
       assert.deepEqual(await headerBox(),postHeader);
       assert.equal(await p.locator('#logout').isVisible(),true);
       await p.locator('#magic-link').click();
-      await p.waitForSelector('#management:not([hidden])');
+      await p.waitForURL(/\/gas\?page=magic/);await p.waitForSelector('#management:not([hidden])');
       assert.equal(state.counts.auth,authCount);
       if(process.env.WB_AUTH_SCREENSHOT)await p.screenshot({path:process.env.WB_AUTH_SCREENSHOT});
-      await p.click('#logout');assert.equal(await p.locator('#management').isHidden(),true);
+      await p.getByRole('link',{name:'表示'}).click();await waitText(p,'予備の図');
+      await p.click('#logout');
       assert.equal(await p.evaluate(()=>localStorage.getItem('wb-session')),null);
-      await p.reload();await p.waitForSelector('#dummy-login');
-      assert.equal(await p.locator('#management').isHidden(),true);
+      await p.goto(base+'magic/');await p.waitForSelector('#dummy-login');
+      assert.equal(await p.locator('#management').count(),0);
     }finally{await context.close();}
   });
   await check('表示・投稿・鍵の別タブでログインとログアウトが即時に揃う',async()=>{
@@ -652,15 +694,14 @@ try {
       const magic=await context.newPage(),post=await context.newPage();
       await Promise.all([magic.goto(base+'magic/'),display.goto(base),post.goto(base+'post/')]);
       await display.click('#dummy-login');
-      await magic.waitForSelector('#copy-link:enabled');
+      await magic.waitForURL(/\/gas\?page=magic/);await magic.waitForSelector('#copy-link:enabled');
       await display.waitForSelector('#pptx-save:visible');
       await statusIs(post,'ログイン済み');
       const proof=await post.evaluate(()=>JSON.parse(localStorage.getItem('wb-session')).sessionToken);
       await post.click('#logout');
-      await magic.waitForSelector('#management',{state:'hidden'});
       await display.waitForSelector('#login:visible');
       await post.waitForSelector('#login:visible');
-      assert.equal(await magic.locator('#logout').isHidden(),true);
+      await magic.goto(base+'magic/');await magic.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('Googleログインが必要です'));
       assert.equal(await display.locator('#pptx-save').isHidden(),true);
       assert.equal(await magic.evaluate(()=>localStorage.getItem('wb-session')),null);
       assert.equal(sessions.has(proof),false);

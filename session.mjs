@@ -119,7 +119,6 @@ export function createScreenSession(env,{show,onFailure,onPending}){
   await show(session,'login');
  };
  return {
-  get session(){return shared.session;},
   authenticate,
   start:()=>{
    const saved=shared.restore();
