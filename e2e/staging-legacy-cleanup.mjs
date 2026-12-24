@@ -53,7 +53,9 @@ async function readState(){
 const readSnapshot=id=>read({action:'history_get',token,id,edit:true});
 async function inspect(){
  const state=await readState();
- // #69 push run 51688521436 produced these exact staging revisions.\n const allowedRevs=new Set(['1798156079966','1798156090520','1798156099673']);\n const candidates=await oldestLegacyFixtures(state.entries,state.liveId,id=>allowedRevs.has(state.entries.find(e=>e.id===id)?.rev)?readSnapshot(id):Promise.resolve({ok:true}));
+ // #69 push run 51688521436 produced these exact staging revisions.
+ const allowedRevs=new Set(['1798156079966','1798156090520','1798156099673']);
+ const candidates=await oldestLegacyFixtures(state.entries,state.liveId,id=>allowedRevs.has(state.entries.find(e=>e.id===id)?.rev)?readSnapshot(id):Promise.resolve({ok:true}));
  return {...state,candidates};
 }
 if(mode==='inspect'){
