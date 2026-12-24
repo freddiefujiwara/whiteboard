@@ -21,7 +21,7 @@ if(route.id&&new URLSearchParams(location.search).has('id')){
  try{history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
 }
 let archiveTimer=null,archiveSyncing=false,remoteIds=new Set(),currentId=null;
-let pendingSync=null,syncTimer=null,syncingBoard=null,historyMode=false;
+let liveBoard=null,historyMode=false;
 let historyWrites=Promise.resolve(), navigation=Promise.resolve();
 const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
 const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});scheduleArchive();};
@@ -152,14 +152,11 @@ async function draw(scene){
 // can be drawn immediately at startup but must not override a live response.
 function acceptBoard(j){return enqueue(async()=>{
  if(!j.board||!(Number(j.rev)>Number(rev||0)))return false;
- // A write_view is echoed back over both transports. Treat the echo as an
- // acknowledgement, not a newly visited board or a reason to reset navigation.
- if(sameBoard(j.board,pendingSync)||sameBoard(j.board,syncingBoard)){
-  rev=j.rev;document.body.dataset.revision=rev;last=Date.now();return false;
- }
- await draw(j.board);
- rev=j.rev;last=Date.now();historyMode=false;pendingSync=null;saveHistory(j.board,rev);
- document.body.dataset.revision=rev;return true;
+ // Live revisions are tracked and archived even while a local snapshot is displayed.
+ // History navigation never republishes a board or manufactures a revision.
+ if(!historyMode)await draw(j.board);
+ liveBoard=j.board;rev=j.rev;last=Date.now();saveHistory(j.board,rev);
+ document.body.dataset.revision=rev;return !historyMode;
 });}
 function delay(){return errors>2?2000:500;}
 async function poll(){
@@ -278,35 +275,19 @@ if(validBuild(currentBuild)){
 }
 
 
-async function syncPending(){
- if(!pendingSync||!realtime?.viewToken||syncingBoard)return;
- const board=syncingBoard=pendingSync;
- let retry=false;
- try{
-  const r=await fetch(realtime.endpoint,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},
-   body:JSON.stringify({action:'write_view',token:realtime.viewToken,board})});
-  const j=await r.json();if(!j.ok)throw Error();
-  await enqueue(()=>{
-   if(Number(j.rev)>Number(rev)){rev=j.rev;document.body.dataset.revision=rev;}
-   if(pendingSync===board)pendingSync=null;
-  });
- }catch{retry=pendingSync===board;if(retry){clearTimeout(syncTimer);syncTimer=setTimeout(syncPending,5000);}}
- finally{syncingBoard=null;if(!retry)syncPending();}
-}
 function navigateHistory(delta){
  const step=async()=>{
   await historyWrites;
-  const entries=historyStore?await historyStore.list().catch(()=>[]):[];
-  if(!entries.length)return;
-  // Find the displayed board instead of relying on an index that an incoming
-  // echo or insertion can invalidate. The selected board stays at its place.
+  const stored=historyStore?await historyStore.list().catch(()=>[]):[];
+  if(!stored.length)return;
+  // The authoritative live board is the rightmost position, regardless of
+  // prior replays of an older snapshot. All other positions are local-only.
+  const entries=liveBoard?[{board:liveBoard},...stored.filter(entry=>!sameBoard(entry.board,liveBoard))]:stored;
   const index=Math.max(0,entries.findIndex(entry=>sameBoard(entry.board,currentBoard)));
   const target=Math.min(Math.max(index+delta,0),entries.length-1);
   if(target===index)return;
-  const entry=entries[target];
-  await draw(entry.board);
-  historyMode=true;status.textContent='履歴表示中';
-  pendingSync=entry.board;syncPending();
+  await draw(entries[target].board);
+  historyMode=target!==0;status.textContent=historyMode?'履歴表示中':'接続中';
  };
  return enqueue(step);
 }
