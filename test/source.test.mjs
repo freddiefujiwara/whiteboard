@@ -849,3 +849,66 @@ test('other-tab login and logout reflect immediately',async()=>{
  env.window.listeners.storage({key:'wb-session'});
  assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');
 });
+
+
+test('remote history switch updates URL locally, uses archive only on cache miss, never republishes',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const a=tb(1,'ローカル履歴'),b=tb(2,'最新図'),c=tb(3,'共有履歴'),d=tb(4,'次の投稿');
+ const [aid,bid,cid]=await Promise.all([a,b,c].map(x=>historyId(x)));
+ const {idb}=testHistoryDB();
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?tv=1',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const actions=[];let remote={ok:true,rev:'1',board:a,displayCursor:100};
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);actions.push(j);
+  if(j.action==='history_get')return {ok:true,json:async()=>j.id===cid?{ok:true,entry:{id:cid,rev:'1',board:c}}:{ok:false}};
+  if(j.action==='read_view')return {ok:true,json:async()=>remote};
+  return {ok:true,json:async()=>({ok:true})};
+ };
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='ローカル履歴');
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:b})});
+ await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid+'?tv=1');
+ const show=(id,cursor)=>env.es.onmessage({data:JSON.stringify({action:'show_history',id,cursor})});
+ await show(aid,101);assert.equal(texts(env)[0],'ローカル履歴');assert.equal(env.historyUrl,'/whiteboard/'+aid+'?tv=1');
+ assert.equal(env.els.status.textContent,'履歴表示中');assert.equal(app.getState().rev,'2');
+ assert.equal(actions.filter(x=>x.action==='history_get').length,0);
+ await show(cid,102);assert.equal(texts(env)[0],'共有履歴');assert.equal(env.historyUrl,'/whiteboard/'+cid+'?tv=1');
+ await show(aid,101);await show(cid,102);await show('bad',103);await show(cid,'103');
+ assert.equal(texts(env)[0],'共有履歴');assert.equal(actions.filter(x=>x.action==='history_get').length,1);
+ await show('f'.repeat(64),103);assert.equal(texts(env)[0],'共有履歴');assert.equal(env.els.status.textContent,'図を取得できません');
+ await show(bid,104);assert.equal(texts(env)[0],'最新図');assert.equal(env.els.status.textContent,'接続中');
+ // Polling fallback and duplicate suppression (SSE may have been disconnected).
+ remote={ok:true,rev:'2',unchanged:true,displayCursor:105,display:{id:aid,cursor:105}};
+ await app.poll();assert.equal(texts(env)[0],'ローカル履歴');
+ assert.equal(actions.filter(x=>x.action==='read_view').at(-1).displayAfter,104);
+ await env.es.onmessage({data:JSON.stringify({rev:'3',board:d})});
+ assert.equal(texts(env)[0],'ローカル履歴');assert.equal(app.getState().rev,'3');
+ await app.navigateHistory(-1);assert.ok(!actions.some(x=>['write_view','publish_view','show_history'].includes(x.action)));
+});
+
+test('remote history switch still resolves shared ID if local IndexedDB is unavailable',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const a=tb(1,'共有図'),id=await historyId(a);
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>({ok:true,json:async()=>JSON.parse(o.body).action==='history_get'?{ok:true,entry:{id,rev:'1',board:a}}:{ok:true,rev:'2',board}});
+ createApp(env);await flush();
+ await env.es.onmessage({data:JSON.stringify({action:'show_history',id,cursor:11})});
+ assert.equal(texts(env)[0],'共有図');assert.equal(env.historyUrl,'/whiteboard/'+id);
+});
+
+
+test('latest individual URL follows new publications even if live read finishes before snapshot',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const a=tb(1,'最新を開く'),b=tb(2,'次の配信'),id=await historyId(a);
+ let release;const awaited=new Promise(resolve=>{release=resolve;});
+ const env=makeEnv({indexedDB:testHistoryDB().idb,crypto:globalThis.crypto,search:'?id='+id,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);
+  if(j.action==='history_get'){await awaited;return {ok:true,json:async()=>({ok:true,entry:{id,rev:'1',board:a}})};}
+  if(j.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'1',board:a})};
+  return {ok:true,json:async()=>({ok:true})};
+ };
+ const app=createApp(env);await waitUntil(()=>app.getState().rev==='1');
+ release();await waitUntil(()=>texts(env)[0]==='最新を開く'&&env.els['history-next'].disabled===true);
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:b})});
+ assert.equal(texts(env)[0],'次の配信');assert.equal(app.getState().rev,'2');
+});

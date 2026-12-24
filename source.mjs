@@ -6,7 +6,7 @@ import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
 import {createSharedSession,isLoggedIn} from './session.mjs';
 import {boardDimensions} from './board-size.mjs';
 import {reconcileFallback} from './post-transport.mjs';
-import {historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
+import {isHistoryId,historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
@@ -22,6 +22,7 @@ if(route.id&&new URLSearchParams(location.search).has('id')){
  const u=new URL(individualBoardUrl(location,route.id));u.search=location.search;u.searchParams.delete('id');u.hash=location.hash;
  try{history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
 }
+let displayCursor=null,initialSnapshot=Promise.resolve();
 let archiveTimer=null,archiveSyncing=false,currentId=null,urlPushPending=false;
 let liveBoard=null,historyMode=Boolean(route.id),fallbackPreview=null,entriesCache=[],currentIndex=-1;
 let historyWrites=Promise.resolve(), navigation=Promise.resolve();
@@ -101,12 +102,15 @@ async function openSnapshot(){
   if(local)await draw(local.board);else await fetchSnapshot(route.id);
   status.textContent='個別の図';
  }catch{status.textContent=await drawLiveIfMatches()?'個別の図':'図を取得できません';}
+ // A live read can finish before an individual URL's asynchronous snapshot.
+ // If they match, the viewer is at the rightmost (live) position either way.
+ if(sameBoard(currentBoard,liveBoard))historyMode=false;
  await refreshArrows();scheduleArchive();
 }
 function startAuthed(){
  // Individual URLs still track the live board in the background (read-only),
  // so arrows can return to the newest figure and new arrivals are archived.
- if(route.id){openSnapshot();connectSse();poll();scheduleArchive();return;}
+ if(route.id){initialSnapshot=openSnapshot();connectSse();poll();scheduleArchive();return;}
  if(historyStore)enqueue(async()=>{
   const entries=await historyStore.list().catch(()=>[]);
   if(!currentBoard&&entries.length){await draw(entries[0].board);status.textContent='接続待ち';}
@@ -205,6 +209,25 @@ function acceptBoard(j){return enqueue(async()=>{
  if(historyMode&&sameBoard(j.board,currentBoard))historyMode=false;
  return !historyMode;
 });}
+// Display commands are transient and separate from live board revisions.
+// Serialize with history navigation and live rendering; never publish a scene.
+async function applyDisplay(command){
+ if(!isHistoryId(command.id)||!Number.isSafeInteger(command.cursor)||command.cursor<=(displayCursor??-1))return;
+ displayCursor=command.cursor;
+ return enqueue(async()=>{
+  const id=command.id;
+  try{
+   await initialSnapshot;await historyWrites;
+   const local=liveBoard&&await historyId(liveBoard,env.crypto)===id?{board:liveBoard}:
+    historyStore?await findLocalHistory(historyStore,id):null;
+   if(local)await draw(local.board);else await fetchSnapshot(id);
+   currentId=id;setBoardUrl(id,false);
+   historyMode=!sameBoard(currentBoard,liveBoard);
+   status.textContent=historyMode?'履歴表示中':'接続中';
+   await refreshArrows();
+  }catch{status.textContent='図を取得できません';}
+ });
+}
 function delay(){return errors>2?2000:500;}
 async function poll(){
  if(document.hidden||!linked||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
@@ -213,7 +236,7 @@ async function poll(){
   const requested=performance.now();
   const res=await fetch(u,{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000),
    headers:{'Content-Type':'text/plain;charset=UTF-8'},
-   body:JSON.stringify({action:'read_view',token:realtime.viewToken,after:rev})}),j=await res.json();
+   body:JSON.stringify({action:'read_view',token:realtime.viewToken,after:rev,...(displayCursor===null?{}:{displayAfter:displayCursor})})}),j=await res.json();
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
   if(await acceptBoard(j)){
@@ -227,6 +250,8 @@ async function poll(){
    reportTiming(rev,requested,received,drawn);
   }
   errors=0;status.textContent=historyMode?'履歴表示中':rev?'接続中':'取得中';
+  if(j.display)await applyDisplay(j.display);
+  if(Number.isSafeInteger(j.displayCursor))displayCursor=Math.max(displayCursor??0,j.displayCursor);
  }catch{errors++;if(!sseHealthy)status.textContent=fallbackPreview?'GAS予備表示中':'再接続中';}
  finally{inFlight--;}
 }
@@ -260,6 +285,7 @@ function connectSse(){
  es.onopen=()=>{sseHealthy=true;status.textContent=historyMode?'履歴表示中':rev?'接続中':'取得中';};
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
+   if(j.action==='show_history'){await applyDisplay(j);return;}
    const received=performance.now();if(await acceptBoard(j)){sseHealthy=true;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
@@ -391,3 +417,4 @@ if(typeof document!=='undefined'&&document.getElementById('stage')){
   get google(){return window.google;}});
 }
 /* c8 ignore stop */
+

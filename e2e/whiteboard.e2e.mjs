@@ -42,8 +42,14 @@ const state = {
   lastAuth: null, lastMagic: null,
 };
 const archives=new Map();
+const displayClients=new Set();
+let displayCursor=0;
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
+  if(url.pathname==='/realtime/events'&&url.searchParams.get('t')==='dummy-view-token'){
+    res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'keep-alive'});
+    res.write(': connected\n\n');displayClients.add(res);req.on('close',()=>displayClients.delete(res));return;
+  }
   if (url.pathname === '/gas' || url.pathname === '/realtime') {
     if (req.method === 'POST') {
       let body = '';
@@ -68,6 +74,12 @@ const server = createServer((req, res) => {
           res.end(JSON.stringify(state.noBoard
             ? {ok: true, rev: '0'}
             : {ok: true, rev: String(state.rev), board: state.board}));
+        } else if(j.action==='show_history'){
+          assert.equal(url.pathname,'/realtime');
+          if(j.token!=='dummy-view-token'){res.writeHead(403);res.end('{}');return;}
+          const command={action:'show_history',id:j.id,cursor:++displayCursor};
+          for(const client of displayClients)client.write(`data: ${JSON.stringify(command)}\n\n`);
+          res.end(JSON.stringify({ok:true,...command}));
         } else if(j.action?.startsWith('magic_admin_')){
           if(j.adminToken!=='dummy-admin-token'&&j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
           if(j.action==='magic_admin_revoke')adminToken=null;
@@ -135,7 +147,7 @@ async function newPage(viewport = {width: 1280, height: 800}, opts = {}) {
         b.onclick=()=>window.__credCb({credential:'dummy-credential'});el.appendChild(b);},
       prompt(){}, disableAutoSelect(){}}}};`,
   }));
-  await page.addInitScript(() => {
+  if(!opts.realSse)await page.addInitScript(() => {
     window.__esList = [];
     window.EventSource = class {
       constructor(url) { this.url = url; window.__esList.push(this); }
@@ -151,8 +163,8 @@ async function newPage(viewport = {width: 1280, height: 800}, opts = {}) {
 const {page} = await newPage();
 const emit = (rev, b) => page.evaluate(([r, bb]) => window.__emitSse({rev: String(r), board: bb}), [rev, b]);
 const firstText = p => p.evaluate(() => document.querySelector('.wb-text')?.textContent ?? null);
-const waitText = (p, t) => p.waitForFunction(
-  expected => document.querySelector('.wb-text')?.textContent === expected, t, {timeout: 10000});
+const waitText = (p, t, timeout=10000) => p.waitForFunction(
+  expected => document.querySelector('.wb-text')?.textContent === expected, t, {timeout});
 const statusIs = (p, s) => p.waitForFunction(
   expected => document.getElementById('status').textContent === expected, s, {timeout: 10000});
 
@@ -508,10 +520,15 @@ try {
 
   await check('投稿画面: magic認証、JSONプレビュー、通常配信、GASフォールバック',async()=>{
     const {context,p}=await (async()=>{const {context,page:p}=await newPage({width:390,height:844});return {context,p};})();
+    const viewer=await newPage({width:1280,height:800});
     try{
       const headerBox=async()=>p.evaluate(()=>{const h=document.querySelector('header').getBoundingClientRect();
         const tabs=[...document.querySelectorAll('.wb-tabs .tab')].map(a=>Math.round(a.getBoundingClientRect().width));
         return {height:Math.round(h.height),tabs};});
+      // A fresh live viewer is intentional: preceding tests browse pinned URLs.
+      await viewer.page.goto(base+'#magic=dummy-magic-token');
+      await waitText(viewer.page,state.board.objects.find(o=>o.id==='title').text);
+      await statusIs(viewer.page,'接続中');
       await p.goto(base+'post/#magic=dummy-magic-token');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
       const postHeader=await headerBox();
@@ -519,20 +536,19 @@ try {
       await p.locator('#json').fill(JSON.stringify(board(1000,'投稿の図')));
       await p.waitForSelector('#preview svg');await p.locator('#post-button').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('通常配信で投稿を受理'));
-      if(await page.locator('#live-board').isVisible())await page.locator('#live-board').click();
-      await waitText(page,'投稿の図');
-      assert.equal(await page.locator('#post-link').isVisible(),true);
-      assert.match(await page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
-      assert.equal(await page.locator('#magic-link').isVisible(),true);
-      assert.match(await page.locator('#magic-link').getAttribute('href'),/whiteboard\/magic\/$/);
+      await waitText(viewer.page,'投稿の図');
+      assert.equal(await viewer.page.locator('#post-link').isVisible(),true);
+      assert.match(await viewer.page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
+      assert.equal(await viewer.page.locator('#magic-link').isVisible(),true);
+      assert.match(await viewer.page.locator('#magic-link').getAttribute('href'),/whiteboard\/magic\/$/);
       postFails=true;
       await p.locator('#json').fill(JSON.stringify(board(1001,'予備の図')));
       await p.locator('#post-button').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('GASに保存'));
       assert.equal(postRequests.at(-1).postId,postRequests.at(-2).postId);assert.ok(pendingPost);
       postFails=false;
-      await waitText(page,'予備の図');
-    }finally{postFails=false;await context.close();}
+      await waitText(viewer.page,'予備の図',25000);
+    }finally{postFails=false;await context.close();await viewer.context.close();}
   });
   await check('マジックリンク管理: 既存の閲覧セッションでは管理不可、Googleログイン後にコピー・再発行・無効化',async()=>{
     const {context,page:p}=await newPage({width:390,height:844});
@@ -589,8 +605,38 @@ try {
       assert.equal(await p.locator('#management').isHidden(),true);
     }finally{await context.close();}
   });
+  await check('ID指定: 2画面のSSE切替と最新板の不変、再接続は最新を表示',async()=>{
+    const revision=Math.max(Date.now(),state.rev+2);
+    const live=board(revision,'とても新しい図'),old=board(revision-1,'指定された図');
+    const id=await historyId(old);archives.set(id,{id,rev:String(revision-1),board:old});
+    state.rev=revision;state.board=live;
+    const makeScreen=()=>newPage({width:900,height:650},{realSse:true});
+    const first=await makeScreen(),second=await makeScreen();
+    try{
+      for(const screen of [first,second]){
+        await screen.page.goto(base+'#magic=dummy-magic-token');await waitText(screen.page,'とても新しい図');
+      }
+      const deadline=Date.now()+5000;while(displayClients.size!==2&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));
+      assert.equal(displayClients.size,2);
+      const result=await fetch(base+'realtime',{method:'POST',body:JSON.stringify({action:'show_history',token:'dummy-view-token',id})});
+      assert.ok(result.ok);
+      for(const screen of [first,second]){
+        await waitText(screen.page,'指定された図');
+        assert.equal(new URL(screen.page.url()).pathname,'/whiteboard/'+id);
+        await statusIs(screen.page,'履歴表示中');
+      }
+      assert.equal(state.rev,revision);assert.deepEqual(state.board,live);assert.equal(state.counts.writes,0);
+      const fresh=await makeScreen();
+      try{await fresh.page.goto(base+'#magic=dummy-magic-token');await waitText(fresh.page,'とても新しい図');}
+      finally{await fresh.context.close();}
+      await first.page.click('#history-next');await waitText(first.page,'とても新しい図');
+      assert.equal(await firstText(second.page),'指定された図');
+    }finally{await first.context.close();await second.context.close();}
+  });
+
   console.log(`\n${results.length} e2e checks passed`);
 } finally {
   await browser.close();
   server.close();
 }
+

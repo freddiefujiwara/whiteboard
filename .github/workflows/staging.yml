@@ -10,6 +10,12 @@ on:
 permissions:
   contents: write
 
+# All branches share the same staging page and writable GAS board. Do not
+# deploy or mutate that board concurrently with another staging CIT.
+concurrency:
+  group: whiteboard-shared-staging
+  cancel-in-progress: false
+
 jobs:
   build-staging:
     runs-on: ubuntu-latest
