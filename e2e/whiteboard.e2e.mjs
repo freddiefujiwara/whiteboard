@@ -6,6 +6,7 @@
 // timers, error fallbacks) is covered in test/source.test.mjs.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
+import {randomBytes} from 'node:crypto';
 import {readFile, stat} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {chromium} from 'playwright';
@@ -32,6 +33,7 @@ const postHtml=await readFile('post.html','utf8');
 const magicHtml=await readFile('magic.html','utf8');
 const {outputFiles:[magicBundle]}=await build({entryPoints:['magic.mjs'],bundle:true,platform:'browser',format:'iife',target:'es2022',write:false});
 let adminToken='a'.repeat(64);
+const sessions=new Map();
 let pendingPost=null,postFails=false;const postRequests=[];
 
 const state = {
@@ -59,9 +61,13 @@ const server = createServer((req, res) => {
         res.setHeader('content-type', 'application/json');
         if (j.action === 'auth') {
           state.counts.auth++; state.lastAuth = j;
-          res.end(JSON.stringify(state.authOk
-            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token', admin: true}
-            : {ok: false}));
+          if(!state.authOk){res.end(JSON.stringify({ok:false}));return;}
+          assert.equal(j.sessionVersion,1);
+          const sessionToken=randomBytes(32).toString('hex'),expiresAt=Date.now()+30*86400000;
+          sessions.set(sessionToken,expiresAt);
+          res.end(JSON.stringify({ok:true,endpoint:`http://127.0.0.1:${server.address().port}/realtime`,viewToken:'dummy-view-token',canManage:true,sessionToken,expiresAt}));
+        } else if(j.action==='logout_session'){
+          sessions.delete(j.sessionToken);res.end(JSON.stringify({ok:true}));
         } else if (j.action === 'magic') {
           state.counts.magic++; state.lastMagic = j;
           res.end(JSON.stringify(state.magicOk
@@ -81,10 +87,12 @@ const server = createServer((req, res) => {
           for(const client of displayClients)client.write(`data: ${JSON.stringify(command)}\n\n`);
           res.end(JSON.stringify({ok:true,...command}));
         } else if(j.action?.startsWith('magic_admin_')){
-          if(j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
+          assert.equal(j.credential,undefined);
+          const expiresAt=sessions.get(j.sessionToken);
+          if(!expiresAt||expiresAt<=Date.now()){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
           if(j.action==='magic_admin_revoke')adminToken=null;
           if(j.action==='magic_admin_issue'||j.action==='magic_admin_rotate')adminToken=j.newToken;
-          res.end(JSON.stringify({ok:true,active:!!adminToken,token:adminToken,expiresAt:Math.floor(Date.now()/1000)+3600}));
+          res.end(JSON.stringify({ok:true,active:!!adminToken,token:adminToken,expiresAt}));
         } else if(j.action==='publish_view'){
           postRequests.push(j);
           if(postFails){res.statusCode=503;res.end('{}');return;}
@@ -209,11 +217,13 @@ try {
     assert.match(await page.locator('#status').textContent(), /接続中/);
     assert.equal(state.lastAuth.action, 'auth');
     assert.equal(state.lastAuth.credential, 'dummy-credential');
+    assert.equal(state.lastAuth.sessionVersion,1);
   });
 
   await check('セッションが保存され、リロード後もログイン不要', async () => {
     const saved = await page.evaluate(() => localStorage.getItem('wb-session'));
     assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token' && JSON.parse(saved).adminToken === undefined && JSON.parse(saved).credential === undefined);
+    assert.match(JSON.parse(saved).sessionToken,/^[a-f0-9]{64}$/);
     assert.equal(await page.locator('#display-link').getAttribute('aria-current'), 'page');
     assert.equal(await page.locator('#post-link').isVisible(), true);
     assert.equal(await page.locator('#magic-link').isVisible(), true);
@@ -221,6 +231,14 @@ try {
     await waitText(page, 'ダミーの図1');
     assert.equal(await page.locator('#dummy-login').count(), 0);
     assert.equal(await page.locator('#logout').isVisible(), true);
+    const authCount=state.counts.auth;
+    await page.locator('#magic-link').click();
+    await page.waitForSelector('#management:not([hidden])');
+    assert.equal(await page.locator('#dummy-login').count(),0);
+    assert.equal(state.counts.auth,authCount);
+    if(process.env.WB_AUTH_SCREENSHOT)await page.screenshot({path:process.env.WB_AUTH_SCREENSHOT});
+    await page.getByRole('link',{name:'表示'}).click();
+    await waitText(page,'ダミーの図1');
   });
 
   await check('ログアウトでセッションが消えログイン画面に戻る', async () => {
@@ -600,18 +618,18 @@ try {
       assert.equal(await p.locator('#copy-link').isDisabled(),true);
       await p.click('#issue');await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
       assert.match(adminToken,/^[a-f0-9]{64}$/);
-      await p.reload();await p.waitForSelector('#dummy-login');
-      assert.equal(await p.locator('#management').isHidden(),true);
+      const authCount=state.counts.auth;
+      await p.reload();await p.waitForSelector('#management:not([hidden])');
       assert.equal(await p.locator('a[aria-current="page"]').textContent(),'鍵');
-      // Board access survives navigation, but each new key page needs Google.
+      // The same owner session persists across reloads and route changes.
       await p.getByRole('link',{name:'表示'}).click();
       await waitText(p,'予備の図');
       assert.deepEqual(await headerBox(),postHeader);
       assert.equal(await p.locator('#logout').isVisible(),true);
       await p.locator('#magic-link').click();
-      await p.waitForSelector('#dummy-login');
-      assert.equal(await p.locator('#management').isHidden(),true);
-      await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
+      await p.waitForSelector('#management:not([hidden])');
+      assert.equal(state.counts.auth,authCount);
+      if(process.env.WB_AUTH_SCREENSHOT)await p.screenshot({path:process.env.WB_AUTH_SCREENSHOT});
       await p.click('#logout');assert.equal(await p.locator('#management').isHidden(),true);
       assert.equal(await p.evaluate(()=>localStorage.getItem('wb-session')),null);
       await p.reload();await p.waitForSelector('#dummy-login');
@@ -619,17 +637,18 @@ try {
     }finally{await context.close();}
   });
   await check('表示・投稿・鍵の別タブでログインとログアウトが即時に揃う',async()=>{
-    const {context,page:magic}=await newPage({width:390,height:844});
+    const {context,page:display}=await newPage({width:390,height:844});
     try{
       await context.route('https://accounts.google.com/gsi/client',route=>route.fulfill({
         contentType:'text/javascript',body:`window.google={accounts:{id:{initialize(){},renderButton(el){el.append('Google');},prompt(){},disableAutoSelect(){}}}};`,
       }));
-      const display=await context.newPage(),post=await context.newPage();
+      const magic=await context.newPage(),post=await context.newPage();
       await Promise.all([magic.goto(base+'magic/'),display.goto(base),post.goto(base+'post/')]);
-      await magic.click('#dummy-login');
+      await display.click('#dummy-login');
       await magic.waitForSelector('#copy-link:enabled');
       await display.waitForSelector('#pptx-save:visible');
       await statusIs(post,'ログイン済み');
+      const proof=await post.evaluate(()=>JSON.parse(localStorage.getItem('wb-session')).sessionToken);
       await post.click('#logout');
       await magic.waitForSelector('#management',{state:'hidden'});
       await display.waitForSelector('#login:visible');
@@ -637,6 +656,7 @@ try {
       assert.equal(await magic.locator('#logout').isHidden(),true);
       assert.equal(await display.locator('#pptx-save').isHidden(),true);
       assert.equal(await magic.evaluate(()=>localStorage.getItem('wb-session')),null);
+      assert.equal(sessions.has(proof),false);
     }finally{await context.close();}
   });
   await check('ID指定: 2画面のSSE切替と最新板の不変、再接続は最新を表示',async()=>{

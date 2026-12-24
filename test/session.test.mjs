@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {readSession,clearSession,normalizeSession,mergeSession,isLoggedIn,createSharedSession,createScreenSession,watchBuildVersion} from '../session.mjs';
+import {readSession,clearSession,normalizeSession,isLoggedIn,createSharedSession,createScreenSession,watchBuildVersion} from '../session.mjs';
 function managerEnv(opts={}){
  const store=new Map(Object.entries(opts.storage||{}));
  const listeners={},calls=[];
@@ -7,7 +7,7 @@ function managerEnv(opts={}){
   window:{BOARD_ENDPOINT:'https://example.invalid/gas',google:opts.google,addEventListener:(k,f)=>{listeners[k]=f;}},
   localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
   fetch:async(u,o)=>{const body=JSON.parse(o.body);calls.push(body);
-   const data=opts.reply?opts.reply(body):{ok:true,endpoint:'https://example.invalid/live',viewToken:'vt',admin:true,adminToken:'at'};
+   const data=opts.reply?await opts.reply(body):{ok:true,endpoint:'https://example.invalid/live',viewToken:'vt',admin:true,adminToken:'at'};
    return {ok:data.ok!==false,status:data.ok===false?403:200,json:async()=>data};},
   AbortSignal:{timeout:ms=>ms},
  };
@@ -23,7 +23,7 @@ test('only viewing fields are restored, stored and synchronized',async()=>{
  assert.deepEqual(await shared.loginMagic('magic'),view);
  store.delete('wb-session');listeners.storage({key:'wb-session'});
  assert.equal(changes.at(-1),null);
- listeners.storage({key:'other'});listeners.storage({key:'wb-session'});
+ listeners.storage({key:'other'});
  assert.equal(changes.length,1);
  store.set('wb-session',JSON.stringify(view));listeners.storage({key:null});
  assert.deepEqual(changes.at(-1),view);
@@ -38,7 +38,6 @@ test('invalid or credential-only storage is removed, and inaccessible storage do
  assert.equal(readSession(broken),null);assert.equal(createSharedSession({...env,localStorage:broken}).restore(),null);clearSession(broken);
  assert.equal(normalizeSession(null),null);assert.equal(normalizeSession('bad'),null);
  assert.equal(normalizeSession({endpoint:1,viewToken:''}),null);assert.equal(isLoggedIn({endpoint:'e'}),false);
- assert.equal(mergeSession(null,null),null);
 });
 test('a late sign-in response cannot restore a logged-out session',async()=>{
  const {env,store,listeners}=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt'})}});
@@ -93,9 +92,7 @@ test('build version watch reloads once on a newer build',async()=>{
  const none=watchBuildVersion({...env,document:{hidden:false,querySelector:()=>null}});
  none();
 });
-test('merge keeps previous endpoint and build watch tolerates fetch failure',async()=>{
- assert.deepEqual(mergeSession({endpoint:'e',viewToken:'v',adminToken:'at'},{}),
-  {endpoint:'e',viewToken:'v'});
+test('build watch tolerates fetch failure',async()=>{
  const build='a'.repeat(20);
  const env={document:{hidden:false,querySelector:()=>({content:build}),addEventListener(){}},
   location:{href:'https://example.invalid/whiteboard/',reload(){throw Error();}},
@@ -122,4 +119,81 @@ test('viewing session survives transient and explicit sign-in failures',async()=
   assert.deepEqual(shared.session,saved);
   assert.deepEqual(JSON.parse(a.store.get('wb-session')),saved);
  }
+});
+
+const deadline=()=>Date.now()+30*86400000;
+const authority='https://example.invalid/gas';
+const view={endpoint:'https://example.invalid/live',viewToken:'view'};
+const login=(token='a'.repeat(64),expiresAt=deadline())=>({...view,sessionToken:token,expiresAt,canManage:true});
+const persisted=()=>({...login(),authority});
+test('normal Google login is shared and a guest exchange does not preserve owner permission',async()=>{
+ const {env,store,listeners,calls}=managerEnv({reply:body=>({ok:true,...(body.action==='auth'?login():body.action==='magic'?view:{})})});
+ const m=createSharedSession(env);await m.loginGoogle('fixture-google');
+ assert.equal(calls[0].sessionVersion,1);
+ assert.equal(m.session.canManage,true);assert.equal(JSON.parse(store.get('wb-session')).authority,authority);
+ assert.ok(!store.get('wb-session').includes('fixture-google'));
+ const second=createSharedSession(env);assert.equal(second.restore().sessionToken,m.session.sessionToken);
+ await second.loginMagic('guest');assert.deepEqual(second.session,view);
+ assert.equal(calls.at(-1).action,'logout_session');
+ listeners.storage({key:'wb-session'});assert.deepEqual(second.session,view);
+});
+test('binding prevents sending another deployment’s credential, which is left intact',async()=>{
+ const original={...persisted(),authority:'https://example.invalid/stage'};
+ const {env,store,calls}=managerEnv({storage:{'wb-session':JSON.stringify(original)}});
+ const m=createSharedSession(env);assert.equal(m.restore(),null);await m.logout();
+ assert.deepEqual(JSON.parse(store.get('wb-session')),original);assert.equal(calls.length,0);
+});
+test('expiry check re-arms a long timer, survives visibility changes and clears at the fixed deadline',async()=>{
+ let timer,wait,visible;
+ const data=persisted(),changed=[];
+ const {env,store}=managerEnv({storage:{'wb-session':JSON.stringify(data)}});
+ env.window.setTimeout=(f,ms)=>{timer=f;wait=ms;return 1;};env.window.clearTimeout=()=>{};
+ env.document={hidden:true,addEventListener:(_,f)=>{visible=f;}};
+ const m=createSharedSession(env,s=>changed.push(s));m.restore();assert.equal(wait,2**31-1);
+ timer();assert.equal(m.session.expiresAt,data.expiresAt);
+ visible();assert.equal(changed.length,0);
+ const real=Date.now;
+ try{Date.now=()=>data.expiresAt;env.document.hidden=false;visible();}finally{Date.now=real;}
+ assert.equal(m.session,null);assert.equal(store.has('wb-session'),false);assert.deepEqual(changed,[null]);
+ visible();
+});
+test('bad managed responses and saved fields cannot become sessions',()=>{
+ for(const invalid of [{sessionToken:'x'}, {expiresAt:1}, {expiresAt:'infinite'}, {authority:null}])assert.equal(normalizeSession({...persisted(),...invalid}),null);
+ assert.equal(normalizeSession({...persisted(),canManage:'true'}).canManage,false);
+});
+test('late sign-in is discarded and revoked after cross-tab logout',async()=>{
+ let release;
+ const {env,store,listeners,calls}=managerEnv({reply:body=>body.action==='auth'?new Promise(resolve=>{release=resolve;}):{ok:true}});
+ const m=createSharedSession(env);m.restore();
+ const pending=m.loginGoogle('fixture');
+ listeners.storage({key:'wb-session'});
+ release({ok:true,...login()});await pending;
+ assert.equal(store.has('wb-session'),false);assert.equal(m.session,null);
+ assert.deepEqual(calls.map(x=>x.action),['auth','logout_session']);
+});
+test('logout clears immediately, uses keepalive, and reports server failure',async()=>{
+ const data=persisted();const {env,store}=managerEnv({storage:{'wb-session':JSON.stringify(data)}});
+ let failed,shown,release;
+ env.location={hash:''};env.fetch=(_u,o)=>{assert.equal(o.keepalive,true);return new Promise(resolve=>{release=resolve;});};
+ const screen=createScreenSession(env,{show:(s,reason)=>{shown=[s,reason];},onPending(){},onFailure:r=>{failed=r;}});
+ screen.start();const pending=screen.logout();assert.equal(store.has('wb-session'),false);assert.deepEqual(shown,[null,'logout']);
+ release({ok:true,json:async()=>({ok:false,error:'busy'})});await pending;assert.equal(failed,'logout');
+});
+test('other deployment stays intact if it replaces storage before expiry',()=>{
+ const prior=persisted(),replacement={...login('b'.repeat(64),prior.expiresAt+86400000),authority:'https://example.invalid/staging'};
+ const a=managerEnv({storage:{'wb-session':JSON.stringify(prior)}});let timer;
+ a.env.window.setTimeout=f=>{timer=f;return 1;};
+ const m=createSharedSession(a.env);m.restore();a.store.set('wb-session',JSON.stringify(replacement));
+ const real=Date.now;
+ try{Date.now=()=>prior.expiresAt;timer();}finally{Date.now=real;}
+ assert.equal(m.session,null);assert.deepEqual(JSON.parse(a.store.get('wb-session')),replacement);
+});
+test('an obsolete failed response cannot restore or revoke the currently shared login',async()=>{
+ const original=persisted();
+ let respond;
+ const a=managerEnv({reply:()=>new Promise(resolve=>{respond=resolve;})});
+ const m=createSharedSession(a.env);m.restore();const waiting=m.loginGoogle('fixture');
+ a.store.set('wb-session',JSON.stringify(original));a.listeners.storage({key:'wb-session'});
+ respond({ok:true,...original});await waiting;
+ assert.deepEqual(m.session,original);assert.equal(a.calls.length,1);
 });
