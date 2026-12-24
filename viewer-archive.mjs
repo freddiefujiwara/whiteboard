@@ -1,0 +1,115 @@
+import {makeEntry} from './history.mjs';
+import {historyId,syncHistoryRound,findLocalHistory} from './history-sync.mjs';
+import {historyTimeline,sameBoard,showHistoryArrows,STATUS} from './viewer-history.mjs';
+import {reconcileFallback} from './post-transport.mjs';
+import {realtimeUrl,readView} from './viewer-live.mjs';
+
+// Boards this device has seen, kept in IndexedDB, and the arrows over them.
+export function installLocalHistory(app){
+ const {ui,view,historyStore:store}=app;
+ let writes=Promise.resolve();
+ app.historySaved=()=>writes;
+ app.saveHistory=(board,revision)=>{
+  if(store)writes=writes.then(()=>store.add(makeEntry(board,revision,Date.now()))).catch(()=>{});
+  app.scheduleArchive();
+ };
+ app.acceptInsert=j=>{
+  if(!j.board||!Number.isSafeInteger(Number(j.rev)))return;
+  view.lastInsertRev=Math.max(view.lastInsertRev,Number(j.rev));
+  if(store)writes=writes.then(()=>store.merge({...makeEntry(j.board,j.rev,Date.now()),inserted:true})).then(()=>app.refreshArrows()).catch(()=>{});
+  app.scheduleArchive();
+ };
+ app.refreshArrows=async()=>{
+  const stored=store?await store.list().catch(()=>[]):[];
+  const {entries,index}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev);
+  view.entries=entries;view.index=index;
+  showHistoryArrows(ui.prev,ui.next,entries,index);
+ };
+}
+
+// Shared history on GAS: background sync, single snapshots and fallback posts.
+export function installArchive(app){
+ const {io,view,address}=app;
+ let timer=null,syncing=false;
+ app.historyRequest=async(action,params)=>{
+  const r=await io.fetch(io.window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',signal:io.AbortSignal.timeout(15000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action,token:view.realtime.viewToken,...params})});
+  if(!r.ok)throw Error('history unavailable');return r.json();
+ };
+ app.scheduleArchive=(ms=1000)=>{
+  if(!app.historyEnabled||!view.linked||io.document.hidden||timer!==null||syncing)return;
+  timer=io.setTimeout(()=>{timer=null;return app.syncArchive();},ms);
+ };
+ // A post that only reached GAS is previewed until the realtime server takes it.
+ const reconcile=()=>reconcileFallback({historyRequest:app.historyRequest,fetch:io.fetch,AbortSignal:io.AbortSignal,session:view.realtime,
+  onPending:pending=>app.enqueue(async()=>{
+   if(Number(pending.submittedAt)<=Number(view.rev)||view.fallbackPreview===pending.postId)return;
+   view.fallbackPreview=pending.postId;view.liveBoard=pending.board;
+   if(!view.historyMode)await app.draw(pending.board);
+   app.setStatus(view.historyMode?STATUS.history:STATUS.fallback);
+  }),
+  onSettled:()=>app.enqueue(async()=>{
+   if(!view.fallbackPreview)return;
+   view.fallbackPreview=null;view.rev='';app.poll();
+  }),
+ });
+ // A figure deleted elsewhere while on screen gives way to the live board.
+ const onDeleted=id=>app.enqueue(async()=>{
+  if(view.currentId===id&&view.liveBoard&&!sameBoard(view.currentBoard,view.liveBoard)){
+   await app.showLive();
+   view.historyMode=false;app.setStatus(STATUS.live);
+  }
+ });
+ app.syncArchive=async()=>{
+  if(!app.historyEnabled||!view.linked||io.document.hidden||syncing)return;
+  syncing=true;
+  try{
+   if(!address.route.id||!view.historyMode)await reconcile().catch(()=>{});
+   await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted);await app.refreshArrows();
+  }
+  catch{}finally{syncing=false;app.scheduleArchive(15000);}
+ };
+ app.fetchSnapshot=async id=>{
+  const r=await app.historyRequest('history_get',{id});
+  if(!r.ok||r.entry?.id!==id||await historyId(r.entry.board)!==id)throw Error('not found');
+  await app.draw(r.entry.board);app.saveHistory(r.entry.board,r.entry.rev);await app.historySaved();
+ };
+}
+
+// Opening an individual figure URL, and what starts after sign-in.
+export function installStartup(app){
+ const {io,view,address}=app;
+ const {route}=address;
+ app.initialSnapshot=Promise.resolve();
+ // A figure that is still the live board may not be archived yet; accept it
+ // only when its content hash matches the requested individual URL.
+ async function drawLiveIfMatches(){
+  try{
+   const res=await readView(io,realtimeUrl(view),view);
+   const j=await res.json();
+   if(!res.ok||!j.ok||!j.board||await historyId(j.board)!==route.id)return false;
+   view.liveBoard=j.board;view.rev=j.rev;await app.draw(j.board);app.saveHistory(j.board,view.rev);await app.historySaved();return true;
+  }catch{return false;}
+ }
+ app.openSnapshot=async()=>{
+  app.setStatus(STATUS.snapshotLoading);
+  try{
+   const local=app.historyStore?await findLocalHistory(app.historyStore,route.id):null;
+   if(local)await app.draw(local.board);else await app.fetchSnapshot(route.id);
+   app.setStatus(STATUS.snapshot);
+  }catch{app.setStatus(await drawLiveIfMatches()?STATUS.snapshot:STATUS.unavailable);}
+  // A live read can finish before an individual URL's asynchronous snapshot.
+  // If they match, the viewer is at the rightmost (live) position either way.
+  if(sameBoard(view.currentBoard,view.liveBoard))view.historyMode=false;
+  await app.refreshArrows();app.scheduleArchive();
+ };
+ app.startAuthed=()=>{
+  // Individual URLs still track the live board in the background (read-only),
+  // so arrows can return to the newest figure and new arrivals are archived.
+  if(route.id){app.initialSnapshot=app.openSnapshot();app.connectSse();app.poll();app.scheduleArchive();return;}
+  if(app.historyStore)app.enqueue(async()=>{
+   const entries=await app.historyStore.list().catch(()=>[]);
+   if(!view.currentBoard&&entries.length){await app.draw(entries[0].board);app.setStatus(STATUS.waiting);}
+  }).catch(()=>{});
+  app.connectSse();app.poll();app.scheduleArchive();
+ };
+}
