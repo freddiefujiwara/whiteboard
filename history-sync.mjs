@@ -44,7 +44,7 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{}){
  for(const {id} of desired){
   const entry=localById.get(id),existing=remoteById.get(id);
   if(entry&&(!existing||Number(entry.rev)<Number(existing.rev))){
-   const result=await request('history_put',{rev:entry.rev,board:entry.board});
+   const result=await request('history_put',{rev:entry.rev,board:entry.board,...(entry.inserted?{inserted:true}:{})});
    if(!result.ok||result.entry?.id!==id)throw Error('history write failed');
    if(result.deleted===true)await remove(id);
    else uploaded=true;
@@ -54,10 +54,10 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{}){
  for(const meta of remote){
   if(!isHistoryId(meta.id))throw Error('invalid history ID');
   const entry=localById.get(meta.id);
-  if(entry){if(entry.rev!==meta.rev||entry.remoteId!==meta.id)await store.merge({...entry,rev:meta.rev,remoteId:meta.id});continue;}
+  if(entry){if(entry.rev!==meta.rev||entry.remoteId!==meta.id||Boolean(entry.inserted)!==Boolean(meta.inserted))await store.merge({...entry,rev:meta.rev,remoteId:meta.id,...(meta.inserted?{inserted:true}:{})});continue;}
   const result=await request('history_get',{id:meta.id});
   if(!result.ok||result.entry?.id!==meta.id||await historyId(result.entry.board)!==meta.id)throw Error('history read failed');
-  await store.merge({...makeEntry(result.entry.board,result.entry.rev,Date.now()),remoteId:meta.id});
+  await store.merge({...makeEntry(result.entry.board,result.entry.rev,Date.now()),remoteId:meta.id,...(meta.inserted||result.entry.inserted?{inserted:true}:{})});
  }
  return remote;
 }

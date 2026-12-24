@@ -31,10 +31,25 @@ const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites
 const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
 async function refreshArrows(){
  const stored=historyStore?await historyStore.list().catch(()=>[]):[];
- entriesCache=liveBoard?[{board:liveBoard},...stored.filter(entry=>!sameBoard(entry.board,liveBoard))]:stored;
+ const rest=stored.filter(entry=>!sameBoard(entry.board,liveBoard));
+ // Inserted figures sit on the newer side of the live board: pressing ▶
+ // walks them in insertion order without ever replacing the live figure.
+ const future=liveBoard?rest.filter(entry=>entry.inserted&&Number(entry.rev)>Number(rev)).sort((a,b)=>Number(b.rev)-Number(a.rev)):[];
+ const older=rest.filter(entry=>!future.includes(entry));
+ entriesCache=liveBoard?[...future,{board:liveBoard},...older]:stored;
  currentIndex=entriesCache.findIndex(entry=>sameBoard(entry.board,currentBoard));
  prevButton.disabled=currentIndex<0||currentIndex>=entriesCache.length-1;
  nextButton.disabled=currentIndex<=0;
+ const ahead=currentIndex<0?0:entriesCache.slice(0,currentIndex).filter(entry=>entry.inserted).length;
+ nextButton.textContent=ahead?'▶+'+ahead:'▶';
+ nextButton.setAttribute('aria-label',ahead?'次の版（差し込み'+ahead+'件）':'次の版');
+}
+let lastInsertRev=0;
+function acceptInsert(j){
+ if(!j.board||!Number.isSafeInteger(Number(j.rev)))return;
+ lastInsertRev=Math.max(lastInsertRev,Number(j.rev));
+ if(historyStore)historyWrites=historyWrites.then(()=>historyStore.merge({...makeEntry(j.board,j.rev,Date.now()),inserted:true})).then(()=>refreshArrows()).catch(()=>{});
+ scheduleArchive();
 }
 function boardUrl(id){
  const u=new URL(individualBoardUrl(location,id));u.search=location.search;u.searchParams.delete('id');u.searchParams.delete('v');
@@ -244,7 +259,7 @@ async function poll(){
   const requested=performance.now();
   const res=await fetch(u,{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000),
    headers:{'Content-Type':'text/plain;charset=UTF-8'},
-   body:JSON.stringify({action:'read_view',token:realtime.viewToken,after:rev,...(displayCursor===null?{}:{displayAfter:displayCursor})})}),j=await res.json();
+   body:JSON.stringify({action:'read_view',token:realtime.viewToken,after:rev,insertAfter:lastInsertRev,...(displayCursor===null?{}:{displayAfter:displayCursor})})}),j=await res.json();
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
   if(await acceptBoard(j)){
@@ -258,6 +273,7 @@ async function poll(){
    reportTiming(rev,requested,received,drawn);
   }
   errors=0;status.textContent=historyMode?'履歴表示中':rev?'接続中':'取得中';
+  if(Array.isArray(j.inserts))for(const ins of j.inserts)acceptInsert(ins);
   if(j.display)await applyDisplay(j.display);
   if(Number.isSafeInteger(j.displayCursor))displayCursor=Math.max(displayCursor??0,j.displayCursor);
  }catch{errors++;if(!sseHealthy)status.textContent=fallbackPreview?'GAS予備表示中':'再接続中';}
@@ -292,6 +308,7 @@ function connectSse(){
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
    if(j.action==='show_history'){await applyDisplay(j);return;}
+   if(j.action==='insert_history'){acceptInsert(j);return;}
    const received=performance.now();if(await acceptBoard(j)){sseHealthy=true;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
@@ -363,7 +380,7 @@ function navigateHistory(delta){
   if(target===index)return;
   urlPushPending=true;
   await draw(entriesCache[target].board);
-  historyMode=target!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';
+  historyMode=!liveBoard||!sameBoard(entriesCache[target].board,liveBoard);status.textContent=historyMode?'履歴表示中':'接続中';
   if(historyEnabled){setCurrentId(await historyId(entriesCache[target].board,env.crypto));setBoardUrl(currentId,true);}
   urlPushPending=false;
   await refreshArrows();
@@ -384,7 +401,7 @@ async function onPopState(){
  if(historyEnabled){
   for(let i=0;i<entriesCache.length;i++){
    if(await historyId(entriesCache[i].board,env.crypto)===id){
-    await draw(entriesCache[i].board);setCurrentId(id);historyMode=i!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();return;
+    await draw(entriesCache[i].board);setCurrentId(id);historyMode=!liveBoard||!sameBoard(entriesCache[i].board,liveBoard);status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();return;
    }
   }
  }

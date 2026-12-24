@@ -1,5 +1,5 @@
 import {boardDimensions} from './board-size.mjs';
-import {validatePost,request,publish} from './post-transport.mjs';
+import {validatePost,request,publish,insertHistory} from './post-transport.mjs';
 import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 import {createHistoryStore} from './history.mjs';
 import {findLocalHistory,historyId,isHistoryId} from './history-sync.mjs';
@@ -22,7 +22,7 @@ export function renderPreview(doc,holder,board){
 }
 export function createPostApp(env){
  const {document:d,window:w,location,history,fetch,AbortSignal,crypto,setTimeout}=env;
- const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout');
+ const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout'),insertBox=get('insert-history');
  let session=null,board=null,inFlight=false,attempt=null,editLoaded=false;
  const editId=(()=>{const fromPath=location.pathname.match(/\/post\/([a-f0-9]{64})\/?$/)?.[1];const fromQuery=new URLSearchParams(location.search??'').get('id');return isHistoryId(fromPath)?fromPath:isHistoryId(fromQuery)?fromQuery:null;})();
  const gateway=w.BOARD_ENDPOINT;
@@ -83,10 +83,11 @@ export function createPostApp(env){
   if(!session||!board||inFlight)return;
   const normalized=JSON.stringify(board);
   if(attempt?.normalized!==normalized)attempt={normalized,postId:crypto.randomUUID(),submittedAt:Date.now()};
-  inFlight=true;refresh();status.textContent='通常配信へ投稿中…';
+  inFlight=true;refresh();const inserting=Boolean(insertBox?.checked);status.textContent=inserting?'履歴へ差し込み中…':'通常配信へ投稿中…';
   try{
-   const result=await publish({fetch,AbortSignal,gateway,session,board,postId:attempt.postId,submittedAt:attempt.submittedAt,onFallback:()=>{status.textContent='通常配信の応答が取得できないためGASへ保存中…';}});
-   if(result.superseded)status.textContent='より新しい投稿があるため反映しませんでした';
+   const result=inserting?await insertHistory({fetch,AbortSignal,gateway,session,board,onFallback:()=>{status.textContent='通常配信の応答が取得できないためGASへ差し込み中…';}}):await publish({fetch,AbortSignal,gateway,session,board,postId:attempt.postId,submittedAt:attempt.submittedAt,onFallback:()=>{status.textContent='通常配信の応答が取得できないためGASへ保存中…';}});
+   if(inserting)status.textContent='履歴に差し込みました（表示中の図は変わりません）';
+   else if(result.superseded)status.textContent='より新しい投稿があるため反映しませんでした';
    else if(result.route==='gas')status.textContent='GASに保存しました（本番反映待ち）';
    else status.textContent='通常配信で投稿を受理しました';
    attempt=null;

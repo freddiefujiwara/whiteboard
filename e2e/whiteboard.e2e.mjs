@@ -89,6 +89,13 @@ const server = createServer((req, res) => {
           postRequests.push(j);
           if(postFails){res.statusCode=503;res.end('{}');return;}
           state.rev=Date.now();state.board=j.board;res.end(JSON.stringify({ok:true,rev:String(state.rev)}));
+        } else if(j.action==='insert_history'){
+          postRequests.push(j);
+          const id=await historyId(j.board);const rev=String(Math.max(Date.now(),state.rev+1,...[...archives.values()].map(e=>Number(e.rev)+1)));
+          archives.set(id,{id,rev,board:j.board,inserted:true});
+          const item={action:'insert_history',id,rev,board:j.board};
+          for(const client of displayClients)client.write(`data: ${JSON.stringify(item)}\n\n`);
+          res.end(JSON.stringify({ok:true,inserted:true,id,rev}));
         } else if(j.action==='publish_fallback'){
           postRequests.push(j);pendingPost=j;res.end(JSON.stringify({ok:true,queued:true}));
         } else if(j.action==='fallback_get'){
@@ -106,9 +113,9 @@ const server = createServer((req, res) => {
           if(j.token!=='dummy-view-token'){res.writeHead(403);res.end('{}');return;}
           archives.delete(j.id);deletedIds.add(j.id);res.end(JSON.stringify({ok:true,deleted:true}));
         } else if(j.action==='history_list'){
-          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev})),deletedIds:(j.knownIds||[]).filter(id=>deletedIds.has(id))}));
+          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev,inserted})=>({id,rev,...(inserted?{inserted:true}:{})})),deletedIds:(j.knownIds||[]).filter(id=>deletedIds.has(id))}));
         } else if(j.action==='history_put'){
-          const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||Number(j.rev)<Number(old.rev))archives.set(id,{id,rev:j.rev,board:j.board});
+          const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||Number(j.rev)<Number(old.rev))archives.set(id,{id,rev:j.rev,board:j.board,...(j.inserted?{inserted:true}:{})});
           res.end(JSON.stringify({ok:true,entry:{id,rev:archives.get(id).rev}}));
         } else if(j.action==='history_get'){
           const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry}:{ok:false}));
@@ -751,6 +758,30 @@ try {
       const stale=await fetch(base+'gas',{method:'POST',body:JSON.stringify({action:'history_put',token:'dummy-view-token',rev:String(revision),board:current})});
       assert.equal((await stale.json()).deleted,true);assert.equal(archives.has(currentId),false);
     }finally{await first.context.close();await second.context.close();}
+  });
+  await check('履歴差し込み: 表示は変わらず▶+Nで差し込み順にプレゼンできる',async()=>{
+    const {context,page:p}=await newPage({width:390,height:844},{realSse:true});
+    try{
+      await p.goto(base+'#magic=dummy-magic-token');
+      await p.waitForFunction(()=>document.querySelector('#history-next')&&!document.querySelector('#history-next').hidden);
+      const liveTitle=await firstText(p);
+      for(const title of ['差し込み1','差し込み2']){
+        const r=await fetch(base+'realtime',{method:'POST',body:JSON.stringify({action:'insert_history',token:'dummy-view-token',board:board(Date.now(),title)})});
+        assert.equal((await r.json()).inserted,true);
+      }
+      await p.waitForFunction(()=>document.querySelector('#history-next')?.textContent==='▶+2');
+      assert.equal(await firstText(p),liveTitle);
+      await p.click('#history-next');await waitText(p,'差し込み1');
+      await p.waitForFunction(()=>document.querySelector('#history-next')?.textContent==='▶+1');
+      await p.click('#history-next');await waitText(p,'差し込み2');
+      assert.match(p.url(),/\/[a-f0-9]{64}$/);
+      // Post screen checkbox inserts without replacing the live figure.
+      await p.getByRole('link',{name:'投稿'}).click();
+      await p.locator('#json').fill(JSON.stringify(board(Date.now(),'差し込み3')));
+      await p.locator('#insert-history').check();
+      await p.locator('#post-button').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('履歴に差し込みました'));
+    }finally{await context.close();}
   });
   console.log(`\n${results.length} e2e checks passed`);
 } finally {

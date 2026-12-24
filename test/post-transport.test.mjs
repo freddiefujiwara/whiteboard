@@ -35,3 +35,11 @@ test('fallback pending is promoted and acked, but failed primary stays pending',
  await reconcileFallback({...opts,fetch:async()=>fake({},403)});assert.equal(preview,1);
  await reconcileFallback({...opts,historyRequest:async()=>({ok:false})});await reconcileFallback({...opts,historyRequest:async()=>({ok:true,pending:null})});
 });
+test('insert history uses realtime then GAS fallback, rejected does not fall back',async()=>{
+ const {insertHistory}=await import('../post-transport.mjs');
+ let calls=[];const ok=async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return fake({ok:true,inserted:true})};
+ assert.equal((await insertHistory({...env,fetch:ok})).route,'realtime');assert.equal(calls[0][1].action,'insert_history');
+ const fb=async(u)=>u===env.session.endpoint?Promise.reject(Error('network')):fake({ok:true,inserted:true});
+ assert.equal((await insertHistory({...env,fetch:fb})).route,'gas');
+ await assert.rejects(insertHistory({...env,fetch:async()=>fake({},403)}),RejectedPost);
+});

@@ -45,3 +45,13 @@ test('remote tombstone removes only matching local figures and blocks stale uplo
  assert.equal((await b.list()).length,0);
  for(const deletedIds of ['invalid',['bad'],[bid]])await assert.rejects(syncHistoryRound(local([entry('A',1)]),async()=>({ok:true,entries:[],deletedIds})),/invalid deleted history/);
 });
+test('inserted flag propagates both ways',async()=>{
+ const a=local([{...entry('I',5),inserted:true}]);
+ const seen=[];
+ await syncHistoryRound(a,async(action,p)=>{seen.push([action,p]);if(action==='history_list')return {ok:true,entries:seen.filter(x=>x[0]==='history_put').map(()=>({id:seen.id,rev:'5',inserted:true}))};seen.id=await historyId(p.board);return {ok:true,entry:{id:seen.id,rev:'5',inserted:true}};});
+ assert.equal(seen.find(x=>x[0]==='history_put')[1].inserted,true);
+ const remoteId=await historyId(board('R'));
+ const b=local([]);
+ await syncHistoryRound(b,async(action)=>action==='history_list'?{ok:true,entries:[{id:remoteId,rev:'9',inserted:true}]}:{ok:true,entry:{id:remoteId,rev:'9',inserted:true,board:board('R')}});
+ assert.equal((await b.list())[0].inserted,true);
+});
