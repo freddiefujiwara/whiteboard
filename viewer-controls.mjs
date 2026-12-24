@@ -8,7 +8,7 @@ export function installDisplay(app){
  app.setStatus=text=>{ui.status.textContent=text;};
  app.showViewStatus=()=>app.setStatus(viewStatus(view.historyMode));
  app.setCurrentId=id=>{
-  view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;
+  view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;ui.textEdit.disabled=!id;
   ui.editLink.href=address.page('post/'+(id??'')).href;
  };
  function updateLink(board,archiveId){

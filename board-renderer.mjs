@@ -15,7 +15,7 @@ function createTextLayer(document,layer){
  return {
   replace(objects){
    entries=objects.filter(o=>o.type==='text'&&o.text).map(o=>{
-    const el=document.createElement('div');el.className='wb-text';el.textContent=o.text;return {el,o};
+    const el=document.createElement('div');el.className='wb-text';el.id='wb-text-'+o.id;el.textContent=o.text;return {el,o};
    });
    layer.replaceChildren(...entries.map(({el})=>el));
   },

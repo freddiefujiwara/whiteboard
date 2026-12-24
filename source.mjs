@@ -8,6 +8,7 @@ import {installLocalHistory,installArchive,installStartup} from './viewer-archiv
 import {installTiming,installLiveFeed} from './viewer-live.mjs';
 import {installDisplay,installNavigation,installDelete,installBannerActions} from './viewer-controls.mjs';
 import {installSession,installKeepAwake,installVersionCheck} from './viewer-shell.mjs';
+import {installTextEdit} from './viewer-text-edit.mjs';
 
 // The viewer is assembled from small parts that share one `app` object:
 //   io       browser APIs captured once at startup
@@ -41,7 +42,9 @@ function bindElements(document){
  return {
   root:el('stage'),status:el('status'),textLayer:el('text-layer'),
   displayLink:el('display-link'),postLink:el('post-link'),magicLink:el('magic-link'),
-  editLink:el('edit-link'),deleteButton:el('delete-board'),
+  editLink:el('edit-link'),deleteButton:el('delete-board'),textEdit:el('text-edit'),
+  textDialog:el('text-edit-dialog'),textInput:el('text-edit-input'),textStatus:el('text-edit-status'),
+  textSave:el('text-edit-save'),textCancel:el('text-edit-cancel'),
   prev:el('history-prev'),next:el('history-next'),
   login:el('login'),logout:el('logout'),pptxSave:el('pptx-save'),
   keepAwake:el('keep-awake'),update:el('update-board'),
@@ -85,6 +88,7 @@ export function createApp(env){
  installVersionCheck(app);
  installNavigation(app);
  installDelete(app);
+ installTextEdit(app);
  installBannerActions(app);
  return {fit:renderer.fit,draw:app.draw,poll:app.poll,navigateHistory:app.navigateHistory,onCredential:app.onCredential,connectSse:app.connectSse,startLogin:app.startLogin,checkVersion:app.checkVersion,reportTiming:app.reportTiming,element:renderer.element,layoutTextLayer:renderer.layoutTextLayer,syncArchive:app.syncArchive,openSnapshot:app.openSnapshot,
   get keepAwake(){return keepAwake.current;},

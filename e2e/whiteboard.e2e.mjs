@@ -837,6 +837,55 @@ try {
       assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
     }finally{archives.delete(id);await first.context.close();await second.context.close();}
   });
+  await check('文字編集: タップで文字だけ同じ履歴URLに保存し、他の端末も更新',async()=>{
+    const old=board(1,'文字編集前の履歴'),id=await historyId(old),rev=String(state.rev-1),live=state.board,liveRev=state.rev;
+    archives.set(id,{id,rev,board:old});
+    const first=await newPage({width:390,height:844}),second=await newPage({width:390,height:844},{realSse:true});
+    try{
+      const p=first.page,other=second.page;
+      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'文字編集前の履歴');
+      await other.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(other,'文字編集前の履歴');
+      const title=p.locator('#wb-text-title'),mode=p.locator('#text-edit'),dialog=p.locator('#text-edit-dialog');
+      await title.click();assert.equal(await dialog.isVisible(),false);
+      await mode.click();assert.equal(await mode.getAttribute('aria-pressed'),'true');
+      await title.click();assert.equal(await p.locator('#text-edit-input').inputValue(),'文字編集前の履歴');
+      await p.locator('#text-edit-input').fill('取消の文字');await p.locator('#text-edit-cancel').click();
+      assert.equal(await dialog.isVisible(),false);assert.equal(await firstText(p),'文字編集前の履歴');
+      await title.click();await p.locator('#text-edit-input').fill('変更された文字');
+      await p.locator('#text-edit-save').click();await dialog.waitFor({state:'hidden'});
+      await waitText(p,'変更された文字');await waitText(other,'変更された文字');
+      assert.equal(await mode.getAttribute('aria-pressed'),'false');
+      assert.equal(new URL(p.url()).pathname,'/whiteboard/'+id);assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
+      const expected=structuredClone(old);expected.objects[1].text='変更された文字';
+      const actual=archives.get(id).board;
+      assert.deepEqual(actual.objects.map(o=>({...o,text:o.text??''})),expected.objects.map(o=>({...o,text:o.text??''})));
+      assert.equal(archives.get(id).rev,rev);assert.equal(state.rev,liveRev);assert.equal(state.board,live);
+      assert.equal(postRequests.at(-1).action,'history_update');assert.equal(postRequests.at(-1).route,'/realtime');
+      await p.reload();await waitText(p,'変更された文字');
+    }finally{archives.delete(id);await first.context.close();await second.context.close();}
+  });
+  await check('文字編集: 最新の図から同じURLの履歴を編集し、最新配信はそのまま',async()=>{
+    const live=state.board,liveRev=state.rev,id=await historyId(live),original=archives.get(id);
+    archives.set(id,{id,rev:String(liveRev),board:live});
+    const {context,page:p}=await newPage({width:390,height:844});
+    try{
+      await p.goto(base+'#magic=dummy-magic-token');await waitText(p,live.objects[1].text);
+      await p.waitForSelector('#text-edit:enabled');
+      const originalPath=new URL(p.url()).pathname;
+      await p.locator('#text-edit').click();await p.locator('#wb-text-title').click();
+      await p.locator('#text-edit-input').fill('最新の履歴を文字編集');
+      await p.locator('#text-edit-save').click();
+      await p.locator('#text-edit-dialog').waitFor({state:'hidden'});
+      await waitText(p,'最新の履歴を文字編集');
+      assert.equal(new URL(p.url()).pathname,originalPath);
+      assert.equal(archives.get(id).board.objects[1].text,'最新の履歴を文字編集');
+      assert.equal(state.board,live);assert.equal(state.rev,liveRev);
+      await p.locator('#history-next').click();await waitText(p,live.objects[1].text);
+    }finally{
+      await context.close();
+      if(original)archives.set(id,original);else archives.delete(id);
+    }
+  });
   await check('削除: 編集の右に表示、最新図を削除すると一つ前が最新になり別端末も復活させない',async()=>{
     const revision=Math.max(Date.now(),state.rev+2);
     const prior=board(revision-1,'削除後の最新図'),current=board(revision,'削除する図');
