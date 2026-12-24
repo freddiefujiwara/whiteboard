@@ -102,6 +102,9 @@ async function openSnapshot(){
   if(local)await draw(local.board);else await fetchSnapshot(route.id);
   status.textContent='個別の図';
  }catch{status.textContent=await drawLiveIfMatches()?'個別の図':'図を取得できません';}
+ // A live read can finish before an individual URL's asynchronous snapshot.
+ // If they match, the viewer is at the rightmost (live) position either way.
+ if(sameBoard(currentBoard,liveBoard))historyMode=false;
  await refreshArrows();scheduleArchive();
 }
 function startAuthed(){

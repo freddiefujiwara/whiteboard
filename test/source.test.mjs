@@ -882,3 +882,21 @@ test('remote history switch still resolves shared ID if local IndexedDB is unava
  await env.es.onmessage({data:JSON.stringify({action:'show_history',id,cursor:11})});
  assert.equal(texts(env)[0],'共有図');assert.equal(env.historyUrl,'/whiteboard/'+id);
 });
+
+
+test('latest individual URL follows new publications even if live read finishes before snapshot',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const a=tb(1,'最新を開く'),b=tb(2,'次の配信'),id=await historyId(a);
+ let release;const awaited=new Promise(resolve=>{release=resolve;});
+ const env=makeEnv({indexedDB:testHistoryDB().idb,crypto:globalThis.crypto,search:'?id='+id,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);
+  if(j.action==='history_get'){await awaited;return {ok:true,json:async()=>({ok:true,entry:{id,rev:'1',board:a}})};}
+  if(j.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'1',board:a})};
+  return {ok:true,json:async()=>({ok:true})};
+ };
+ const app=createApp(env);await waitUntil(()=>app.getState().rev==='1');
+ release();await waitUntil(()=>texts(env)[0]==='最新を開く'&&env.els['history-next'].disabled===true);
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:b})});
+ assert.equal(texts(env)[0],'次の配信');assert.equal(app.getState().rev,'2');
+});

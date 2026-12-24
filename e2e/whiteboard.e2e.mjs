@@ -520,26 +520,31 @@ try {
 
   await check('投稿画面: magic認証、JSONプレビュー、通常配信、GASフォールバック',async()=>{
     const {context,p}=await (async()=>{const {context,page:p}=await newPage({width:390,height:844});return {context,p};})();
+    const viewer=await newPage({width:1280,height:800});
     try{
+      // A fresh live viewer is intentional: preceding tests browse pinned URLs.
+      await viewer.page.goto(base+'#magic=dummy-magic-token');
+      await waitText(viewer.page,state.board.objects.find(o=>o.id==='title').text);
+      await statusIs(viewer.page,'接続中');
       await p.goto(base+'post/#magic=dummy-magic-token');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
       await p.locator('#json').fill('bad');assert.equal(await p.locator('#post-button').isDisabled(),true);
       await p.locator('#json').fill(JSON.stringify(board(1000,'投稿の図')));
       await p.waitForSelector('#preview svg');await p.locator('#post-button').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('通常配信で投稿を受理'));
-      await waitText(page,'投稿の図');
-      assert.equal(await page.locator('#post-link').isVisible(),true);
-      assert.match(await page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
-      assert.equal(await page.locator('#magic-link').isVisible(),true);
-      assert.match(await page.locator('#magic-link').getAttribute('href'),/whiteboard\/magic\/$/);
+      await waitText(viewer.page,'投稿の図');
+      assert.equal(await viewer.page.locator('#post-link').isVisible(),true);
+      assert.match(await viewer.page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
+      assert.equal(await viewer.page.locator('#magic-link').isVisible(),true);
+      assert.match(await viewer.page.locator('#magic-link').getAttribute('href'),/whiteboard\/magic\/$/);
       postFails=true;
       await p.locator('#json').fill(JSON.stringify(board(1001,'予備の図')));
       await p.locator('#post-button').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('GASに保存'));
       assert.equal(postRequests.at(-1).postId,postRequests.at(-2).postId);assert.ok(pendingPost);
       postFails=false;
-      await waitText(page,'予備の図',25000);
-    }finally{postFails=false;await context.close();}
+      await waitText(viewer.page,'予備の図',25000);
+    }finally{postFails=false;await context.close();await viewer.context.close();}
   });
   await check('マジックリンク管理: 既存の閲覧セッションでは管理不可、Googleログイン後にコピー・再発行・無効化',async()=>{
     const {context,page:p}=await newPage({width:390,height:844});
