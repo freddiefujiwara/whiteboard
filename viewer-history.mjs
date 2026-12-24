@@ -15,14 +15,17 @@ export const STATUS={
 export const viewStatus=historyMode=>historyMode?STATUS.history:STATUS.live;
 export const connectionStatus=(historyMode,rev)=>historyMode?STATUS.history:rev?STATUS.live:STATUS.loading;
 
-export function historyTimeline(stored,liveBoard,currentBoard,rev,currentArchiveId){
- const rest=stored.filter(entry=>entry.contentId||!sameBoard(entry.board,liveBoard));
+export function historyTimeline(stored,liveBoard,currentBoard,rev,currentArchiveId,liveId){
+ // The edited archive replaces the live slot for the same stable ID. The
+ // raw live revision remains the server baseline, not a second figure.
+ const liveEntry=liveBoard?(stored.find(entry=>entry.contentId&&entry.remoteId===liveId)??{board:liveBoard}):null;
+ const rest=stored.filter(entry=>entry!==liveEntry&&(entry.contentId||!sameBoard(entry.board,liveBoard)));
  // Inserts newer than the live revision go in front of it. The viewer walks
  // them from oldest to newest using the next arrow, without changing live.
  const future=liveBoard?rest.filter(entry=>entry.inserted&&Number(entry.rev)>Number(rev)).sort((a,b)=>Number(b.rev)-Number(a.rev)):[];
  const older=rest.filter(entry=>!future.includes(entry));
- const entries=liveBoard?[...future,{board:liveBoard},...older]:stored;
- return {entries,index:entries.findIndex(entry=>currentArchiveId?entry.remoteId===currentArchiveId:!entry.contentId&&sameBoard(entry.board,currentBoard))};
+ const entries=liveBoard?[...future,liveEntry,...older]:stored;
+ return {entries,liveEntry,index:entries.findIndex(entry=>currentArchiveId?entry.remoteId===currentArchiveId:(entry===liveEntry&&sameBoard(currentBoard,liveBoard))||(!entry.contentId&&sameBoard(entry.board,currentBoard)))};
 }
 
 export function showHistoryArrows(prev,next,entries,index){
@@ -50,8 +53,7 @@ export function createViewerAddress(location,history){
   }
  }
  const sharePath=id=>{
-  const url=id?individual(id):page();
-  if(!id)url.search=location.search;
+  const url=individual(id);
   url.searchParams.delete('id');url.searchParams.delete('v');
   return url.pathname+url.search;
  };

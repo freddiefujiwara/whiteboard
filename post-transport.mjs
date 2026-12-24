@@ -57,12 +57,13 @@ export async function insertHistory({fetch,AbortSignal,gateway,session,board,onF
   onFallback);
 }
 // Read from realtime first so an accepted but unsynced edit remains editable.
-export async function readHistory({fetch,AbortSignal,gateway,session,body}){
+export async function readHistory({fetch,AbortSignal,gateway,session,body,realtimeOnly=false}){
  try{
   const response=await jsonPost(fetch,session.endpoint,body,{signal:AbortSignal.timeout(7000)});
   if(response.ok)return response.json();
   if(response.status===undefined)return {ok:false};
  }catch{}
+ if(realtimeOnly)throw Error('history unavailable');
  const response=await jsonPost(fetch,gateway,body,{signal:AbortSignal.timeout(15000)});
  if(!response.ok)throw Error('history unavailable');
  return response.json();

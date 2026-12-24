@@ -9,127 +9,237 @@ const base={schema:1,demo:true,orientation:'portrait',objects:[
  {id:'s',type:'text',x:5,y:50,w:100,h:20,color:'#333333',text:'そのまま'},
  {id:'i',type:'image',x:0,y:100,w:100,h:100,color:'#ffffff',text:'',src:'data:image/png;base64,AAAA'},
 ]};
-function element(){
- return {listeners:{},attributes:{},value:'',textContent:'',disabled:false,open:false,
+const tick=()=>new Promise(r=>setTimeout(r,1));
+async function waitFor(check){for(let i=0;i<1000;i++){if(check())return;await tick();}assert.ok(check());}
+function element(id=''){
+ return {id,listeners:{},attributes:{},style:{},children:[],value:'',textContent:'',scrollHeight:42,
   addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attributes[k]=v;},
-  showModal(){this.open=true;},close(){this.open=false;this.listeners.close();},
-  focus(){this.focused=true;},fire(k,event={}){return this.listeners[k](event);}};
+  replaceChildren(...c){this.children=c;},focus(){this.focused=true;},blur(){this.fire('blur');},
+  remove(){this.removed=true;},fire(k,e={}){return this.listeners[k](e);}};
 }
-async function setup(){
- const board=structuredClone(base),id=await historyId(board);
- const ui=Object.fromEntries(['textEdit','textLayer','textDialog','textStatus','textInput','textSave','textCancel'].map(k=>[k,element()]));
- const view={linked:true,currentId:id,currentBoard:board,realtime:{endpoint:'https://example.invalid/realtime',viewToken:'vt'},historyMode:false};
- const entry={id,rev:'10',board};
- const calls=[],app={ui,view,env:{crypto:globalThis.crypto},
-  io:{window:{BOARD_ENDPOINT:'https://example.invalid/gas'},AbortSignal,fetch:async(url,o)=>{
-   const body=JSON.parse(o.body);calls.push([url,body]);
-   const response={ok:true,entry:{...entry,board:body.board,contentId:await historyId(body.board)}};
-   return {ok:true,json:async()=>response};
-  }},
-  address:{showBoard(...args){calls.push(['address',...args]);}},historyEnabled:true,
-  historyRequest:async(...args)=>{calls.push(args);return {ok:true,editable:true,entry};},
-  historyStore:{merge:async r=>calls.push(['merge',r])},enqueue:async f=>f(),
-  draw:async(b,a)=>{view.currentBoard=b;calls.push(['draw',b,a]);},
-  setCurrentId:i=>calls.push(['id',i]),showViewStatus:()=>calls.push(['status']),
+function memoryStore(){
+ const records=new Map();
+ return {records,get:async id=>records.get(id),list:async()=>[...records.values()],
+  append:async(id,s)=>records.set(id,{...records.get(id),id,steps:[...(records.get(id)?.steps??[]),s]}),
+  ack:async(id,c,pending=false)=>{const r=records.get(id);if(r?.steps[0]?.contentId!==c)return false;const steps=r.steps.slice(1);if(pending)records.set(id,{id,steps,submitted:r.steps[0]});else if(steps.length)records.set(id,{id,steps});else records.delete(id);return true;},
+  settle:async(id,c)=>{const r=records.get(id);if(r?.submitted?.contentId!==c)return false;const {submitted,...rest}=r;if(rest.steps.length)records.set(id,rest);else records.delete(id);return true;},
+  conflict:async(id,c)=>{const r=records.get(id);if((r?.steps[0]??r?.submitted)?.contentId===c)records.set(id,{...r,conflict:true});},
+  discard:async id=>records.delete(id),
  };
- installTextEdit(app);
- const tap=target=>ui.textLayer.fire('click',{target:{id:target}}),toggle=()=>ui.textEdit.fire('click'),save=()=>ui.textSave.fire('click');
- return {app,ui,view,id,board,entry,calls,tap,toggle,save,open:()=>{toggle();tap('wb-text-t');}};
+}
+async function setup({store=memoryStore(),linked=true,enabled=true}={}){
+ const board=structuredClone(base),id=await historyId(board);
+ const ui=Object.fromEntries(['textLayer','textSync','textStatus','textDiscard'].map(k=>[k,element(k)]));
+ const view={linked,currentId:id,currentBoard:board,currentArchiveId:null,realtime:{endpoint:'https://example.invalid/realtime',viewToken:'vt'},historyMode:false};
+ let entry={id,rev:'10',board},visible=board,online=false,selection=null,editable=true,notFound=false,pending=false;
+ const calls=[],timers=[],window=Object.assign(element(),{BOARD_ENDPOINT:'https://example.invalid/gas',getSelection:()=>selection}),document=Object.assign(element(),{hidden:false,createElement:()=>element()});
+ const app={ui,view,env:{crypto:globalThis.crypto},draftStore:store,historyEnabled:enabled,
+  io:{window,document,setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:n=>{timers[n-1].cancelled=true;},AbortSignal,fetch:async(url,o)=>{
+   const body=JSON.parse(o.body);calls.push([url,body]);
+   if(!online)throw Error('offline');
+   entry={...entry,board:body.board,contentId:await historyId(body.board)};
+   return {ok:true,json:async()=>({ok:true,entry,pending})};
+  }},
+  historyRequest:async(...args)=>{calls.push(args);if(!online)throw Error('offline');return notFound?{ok:false,error:typeof notFound==='string'?notFound:undefined}:{ok:true,editable,entry,pending};},
+  enqueue:async f=>f(),
+  draw:async(b,a)=>{visible=await app.previewTextDraft(b,a);calls.push(['draw',visible,a]);},
+  acceptHistoryEdit:async({entry:next},expected)=>{calls.push(['accepted',next,expected]);view.currentBoard=next.board;view.currentArchiveId=id;await app.draw(next.board,id);},
+ };
+ installTextEdit(app);await app.previewTextDraft(board,null);
+ const tap=(objectId='t')=>{const target=element('wb-text-'+objectId);ui.textLayer.fire('click',{target});return target.children[0];};
+ return {app,ui,view,id,board,store,calls,tap,timers,window,document,
+  get visible(){return visible;},get entry(){return entry;},
+  online:()=>online=true,offline:()=>online=false,select:v=>selection=v,notFound:v=>notFound=v,editable:v=>editable=v,pending:v=>pending=v,
+  external:async(b)=>entry={...entry,board:b,contentId:await historyId(b)}};
 }
 
-test('text editing is explicit, keeps normal selection, ignores non-text and supports cancel and no-op',async()=>{
- const {app,ui,view,tap,toggle,save,calls}=await setup();
- tap('wb-text-t');assert.equal(ui.textDialog.open,false);
- view.linked=false;toggle();assert.deepEqual(ui.textEdit.attributes,{});
- view.linked=true;view.currentId=null;toggle();assert.deepEqual(ui.textEdit.attributes,{});
- view.currentId='x';app.historyEnabled=false;toggle();assert.deepEqual(ui.textEdit.attributes,{});
- app.historyEnabled=true;toggle();assert.equal(ui.textEdit.attributes['aria-pressed'],'true');
- assert.equal(ui.textLayer.attributes['data-editing'],'true');
- view.linked=false;tap('wb-text-t');assert.equal(ui.textDialog.open,false);
- view.linked=true;view.currentId=null;tap('wb-text-t');assert.equal(ui.textDialog.open,false);
- view.currentId='x';tap('wb-text-r');assert.equal(ui.textDialog.open,false);
- tap('wb-text-t');assert.equal(ui.textInput.value,'元の文');assert.equal(ui.textInput.focused,true);
- tap('wb-text-s');assert.equal(ui.textInput.value,'元の文');
- ui.textCancel.fire('click');assert.equal(ui.textDialog.open,false);
- await save();assert.deepEqual(calls,[]);
- tap('wb-text-t');await save();assert.equal(ui.textDialog.open,false);assert.deepEqual(calls,[]);
- toggle();assert.equal(ui.textLayer.attributes['data-editing'],'false');
- let blocked=false;ui.textDialog.fire('cancel',{preventDefault:()=>{blocked=true;}});assert.equal(blocked,false);
+test('one tap opens inline input, preserves normal selection, Escape and unchanged blur do not save',async()=>{
+ const f=await setup();
+ f.select({isCollapsed:false});assert.equal(f.tap(),undefined);
+ f.select({isCollapsed:true});
+ assert.equal(f.tap('r'),undefined);
+ f.view.linked=false;assert.equal(f.tap(),undefined);
+ f.view.linked=true;f.view.currentId='elsewhere';assert.equal(f.tap(),undefined);
+ f.view.currentId=f.id;f.app.historyEnabled=false;assert.equal(f.tap(),undefined);f.app.historyEnabled=true;
+ let input=f.tap();assert.equal(input.value,'元の文');assert.equal(input.className,'wb-inline-input');assert.equal(input.focused,true);
+ assert.equal(input.style.color,'#123456');assert.equal(input.style.height,'42px');assert.equal(input.maxLength,200);
+ assert.equal(f.tap('s'),undefined);
+ input.fire('input');input.value='cancel';let prevented=false;
+ input.fire('keydown',{key:'Escape',preventDefault:()=>{prevented=true;}});
+ assert.equal(prevented,true);assert.equal(f.store.records.size,0);
+ input=f.tap();input.blur();assert.equal(f.store.records.size,0);
+ assert.equal(f.ui.textSync.hidden,true);
 });
 
-test('saves only selected text with CAS under the same ID, then leaves edit mode',async()=>{
- const {ui,view,id,board,calls,open,save}=await setup();open();
- ui.textInput.value='新しい\n文字';await save();
- const [read,write,merge,draw,selected,address,status]=calls;
- assert.deepEqual(read,['history_get',{id,edit:true}]);
- assert.equal(write[0],'https://example.invalid/realtime');assert.equal(write[1].id,id);
- assert.equal(write[1].expectedContentId,id);assert.equal(write[1].token,'vt');
- assert.equal(write[1].action,'history_update');
- const expected=structuredClone(board);expected.objects[0].text='新しい\n文字';
- assert.deepEqual(write[1].board,expected);assert.deepEqual(board,base);
- assert.equal(merge[1].remoteId,id);assert.deepEqual(draw,['draw',expected,id]);
- assert.deepEqual(selected,['id',id]);assert.deepEqual(address,['address',id,false]);assert.deepEqual(status,['status']);
- assert.equal(view.historyMode,true);assert.equal(ui.textDialog.open,false);
- assert.equal(ui.textEdit.attributes['aria-pressed'],'false');assert.equal(ui.textInput.disabled,false);
+test('offline edit is durable before any network write, preview does not mutate authoritative history, then syncs in order',async()=>{
+ const f=await setup();
+ let input=f.tap();input.value='変更1\n第二行';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.visible.objects[0].text==='変更1\n第二行');
+ assert.deepEqual(f.view.currentBoard,base);assert.equal(f.ui.textStatus.textContent,'端末保存済・同期待ち');
+ assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+ const first=f.store.records.get(f.id).steps[0];assert.equal(first.expectedContentId,f.id);
+ input=f.tap('s');input.value='変更2';input.fire('keydown',{key:'Enter',ctrlKey:true,preventDefault(){}});
+ await waitFor(()=>f.store.records.get(f.id).steps.length===2&&f.visible.objects[2].text==='変更2');
+ const second=f.store.records.get(f.id).steps[1];assert.equal(second.expectedContentId,first.contentId);
+ const replay=await setup({store:f.store});
+ assert.equal((await replay.app.previewTextDraft(replay.board,null)).objects[2].text,'変更2');
+ f.online();await f.window.fire('online');
+ assert.equal(f.store.records.size,0);assert.equal(f.ui.textSync.hidden,true);
+ const writes=f.calls.filter(([a])=>a==='https://example.invalid/realtime').map(([,b])=>b);
+ assert.equal(writes.length,2);assert.equal(writes[0].expectedContentId,f.id);assert.equal(writes[1].expectedContentId,first.contentId);
+ assert.equal(writes[1].id,f.id);assert.equal(writes[1].token,'vt');
+ const expected=structuredClone(base);expected.objects[0].text='変更1\n第二行';expected.objects[2].text='変更2';
+ assert.deepEqual(writes[1].board,expected);assert.deepEqual(f.view.currentBoard,expected);
 });
 
-test('rejects edit if the displayed figure or session changes, or shared history is not editable',async()=>{
- for(const invalidate of [
-  f=>{f.view.linked=false;}, f=>{f.view.currentId='different';},
-  f=>{f.view.currentBoard=structuredClone(f.board);},
-  f=>{f.view.realtime={...f.view.realtime};},
-  f=>{f.app.historyRequest=async()=>({ok:false});},
-  f=>{f.app.historyRequest=async()=>({ok:true,editable:false});},
- ]){
-  const f=await setup();f.open();f.ui.textInput.value='draft';invalidate(f);await f.save();
-  assert.match(f.ui.textStatus.textContent,/履歴を保存できません/);
-  assert.equal(f.ui.textInput.value,'draft');assert.equal(f.ui.textDialog.open,true);
-  assert.equal(f.ui.textSave.disabled,false);assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+test('drawing while typing persists the old figure draft before replacing its layer',async()=>{
+ const f=await setup();const input=f.tap();input.value='未送信';
+ const changed=structuredClone(base);changed.objects[0].text='別の新しい図';
+ await f.app.previewTextDraft(changed,null);
+ assert.equal(f.store.records.get(f.id).steps[0].board.objects[0].text,'未送信');
+ assert.equal(f.tap(),undefined);
+});
+
+test('conflict retains local draft and never overwrites, then explicit discard shows server content',async()=>{
+ const f=await setup();const input=f.tap();input.value='私の下書き';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.visible.objects[0].text==='私の下書き');
+ const other=structuredClone(base);other.objects[0].text='他端末で変更';await f.external(other);
+ f.view.currentBoard=other;f.view.currentArchiveId=f.id;f.online();await f.app.syncTextDrafts();
+ assert.equal(f.store.records.get(f.id).conflict,true);
+ assert.equal(f.ui.textStatus.textContent,'競合：下書き保留');assert.equal(f.ui.textDiscard.hidden,false);
+ assert.equal(f.tap(),undefined);assert.equal(f.visible.objects[0].text,'私の下書き');
+ assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+ await f.ui.textDiscard.fire('click');assert.equal(f.store.records.size,0);assert.equal(f.visible.objects[0].text,'他端末で変更');
+});
+
+test('retry reconciles ambiguous accepted write without sending duplicates',async()=>{
+ const f=await setup();const input=f.tap();input.value='同期の応答なし';input.blur();
+ await waitFor(()=>f.store.records.size===1);
+ const saved=f.store.records.get(f.id).steps[0];await f.external(saved.board);
+ f.online();await f.app.syncTextDrafts();
+ assert.equal(f.store.records.size,0);assert.equal(f.view.currentBoard.objects[0].text,'同期の応答なし');
+ assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+});
+
+test('unauthenticated/archiving/temporary denial does not send; changed session cancels read result',async()=>{
+ const f=await setup();const input=f.tap();input.value='待機';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ f.online();f.view.linked=false;await f.app.syncTextDrafts();f.view.linked=true;
+ f.notFound(true);await f.app.syncTextDrafts();assert.equal(f.store.records.get(f.id).conflict,undefined);
+ f.notFound(false);const read=f.app.historyRequest;f.app.historyRequest=async(...a)=>{f.view.realtime={...f.view.realtime};return read(...a);};
+ await f.app.syncTextDrafts();f.app.historyRequest=read;
+ assert.equal(f.store.records.get(f.id).conflict,undefined);
+ f.editable(false);await f.app.syncTextDrafts();assert.equal(f.store.records.get(f.id).conflict,true);
+ assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+});
+
+test('definitive CAS rejection retains conflict and no GAS write; ambiguous failures retry by timer',async()=>{
+ const f=await setup();const input=f.tap();input.value='conflict';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ f.online();
+ let rejected=false;
+ f.app.io.fetch=async(url,o)=>{f.calls.push([url,JSON.parse(o.body)]);return rejected?{ok:true,json:async()=>({ok:false,error:'history conflict'})}:{ok:false,status:503};};
+ await f.app.syncTextDrafts();assert.equal(f.store.records.get(f.id).conflict,undefined);
+ await f.timers[0].fn();assert.equal(f.timers.length,2);
+ rejected=true;await f.app.syncTextDrafts();assert.equal(f.store.records.get(f.id).conflict,true);
+ assert.equal(f.calls.filter(([a])=>a==='https://example.invalid/gas').length,2);
+});
+
+test('local storage/length failures do not lose typed input; cancel recovers',async()=>{
+ const f=await setup();let input=f.tap();input.value='x'.repeat(201);input.blur();
+ await waitFor(()=>f.ui.textStatus.textContent.startsWith('端末保存失敗'));
+ assert.equal(input.value.length,201);assert.equal(f.store.records.size,0);
+ input.fire('keydown',{key:'Escape',preventDefault(){}});
+ input=f.tap();input.value='draft';f.store.append=async()=>{throw null;};input.blur();
+ await waitFor(()=>f.ui.textStatus.textContent.includes('再試行してください'));
+ assert.equal(input.value,'draft');assert.equal(f.store.records.size,0);
+});
+
+test('invalid sync response leaves durable draft; second tab already acknowledged does not draw stale data',async()=>{
+ const f=await setup();const input=f.tap();input.value='pending';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ f.online();f.app.io.fetch=async()=>({ok:true,json:async()=>({ok:true,entry:f.entry})});
+ await f.app.syncTextDrafts();assert.equal(f.store.records.size,1);
+ const step=f.store.records.get(f.id).steps[0];
+ await f.external(step.board);f.store.ack=async()=>false;
+ f.store.get=async()=>undefined;
+ await f.app.syncTextDrafts();assert.equal(f.calls.some(([a])=>a==='accepted'),false);
+});
+
+test('discard failure, hidden visibility and unsupported storage do not mutate',async()=>{
+ const f=await setup();await f.ui.textDiscard.fire('click');
+ f.document.hidden=true;f.document.fire('visibilitychange');
+ f.document.hidden=false;await f.document.fire('visibilitychange');
+ const input=f.tap();input.value='保留';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ const step=f.store.records.get(f.id).steps[0];await f.store.conflict(f.id,step.contentId);await f.app.previewTextDraft(f.board,f.id);
+ f.store.discard=async()=>{throw Error('storage');};await f.ui.textDiscard.fire('click');assert.match(f.ui.textStatus.textContent,/破棄できません/);
+ const g=await setup({enabled:false});assert.equal(g.tap(),undefined);
+});
+
+test('single mouse click waits for text selection; double/triple click cancels; stale pointer does not edit',async()=>{
+ const f=await setup();const target=element('wb-text-t');
+ f.ui.textLayer.fire('click',{target,detail:1,pointerType:'mouse'});
+ assert.equal(target.children.length,0);assert.equal(f.timers[0].ms,250);
+ f.ui.textLayer.fire('click',{target,detail:2,pointerType:'mouse'});
+ assert.equal(f.timers[0].cancelled,true);
+ f.ui.textLayer.fire('click',{target,detail:3,pointerType:'mouse'});assert.equal(f.timers.length,1);
+ f.ui.textLayer.fire('click',{target,detail:1,pointerType:'mouse'});
+ await f.app.previewTextDraft(f.board,f.id);f.timers[1].fn();assert.equal(target.children.length,0);
+ f.ui.textLayer.fire('click',{target,detail:1,pointerType:'mouse'});f.timers[2].fn();assert.equal(target.children[0].value,'元の文');
+});
+
+test('Cmd+Enter commits; unrelated key leaves editing active; retry timer handles store outage',async()=>{
+ const f=await setup();const input=f.tap();input.value='done';
+ input.fire('keydown',{key:'a'});assert.equal(f.store.records.size,0);
+ input.fire('keydown',{key:'Enter',metaKey:true,preventDefault(){}});
+ await waitFor(()=>f.store.records.size===1);
+ f.store.list=async()=>{throw Error('storage');};await f.app.syncTextDrafts();
+ await waitFor(()=>f.timers.length>0);
+});
+test('local outbox hash mismatch never sends a corrupted patch',async()=>{
+ const f=await setup();const input=f.tap();input.value='draft';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ f.store.records.get(f.id).steps[0].objectId='r';f.online();await f.app.syncTextDrafts();
+ assert.equal(f.store.records.get(f.id).conflict,true);
+ assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+});
+
+test('realtime acceptance retains local content until GAS settles; further edits chain while pending',async()=>{
+ const f=await setup();f.online();f.pending(true);
+ let input=f.tap();input.value='キューで受付';input.blur();
+ await waitFor(()=>f.store.records.get(f.id)?.submitted&&f.timers.length>0);
+ assert.equal(f.store.records.get(f.id).steps.length,0);
+ assert.match(f.ui.textStatus.textContent,/配信済/);
+ const accepted=f.store.records.get(f.id).submitted;
+ assert.ok(f.calls.some(([action,,realtimeOnly])=>action==='history_get'&&realtimeOnly));
+ input=f.tap('s');input.value='追加の文字';input.blur();
+ await waitFor(()=>f.store.records.get(f.id)?.submitted?.contentId!==accepted.contentId&&f.store.records.get(f.id)?.steps.length===0);
+ const last=f.store.records.get(f.id).submitted;
+ assert.equal(last.expectedContentId,accepted.contentId);
+ assert.equal(last.board.objects[0].text,'キューで受付');
+ assert.equal(last.board.objects[2].text,'追加の文字');
+ const replay=await setup({store:f.store});assert.equal((await replay.app.previewTextDraft(replay.board,null)).objects[2].text,'追加の文字');
+ f.pending(false);await f.app.syncTextDrafts();
+ assert.equal(f.store.records.size,0);assert.equal(f.ui.textSync.hidden,true);
+});
+test('server queue terminal conflict or deletion retains the accepted local draft',async()=>{
+ for(const deleted of [false,true]){
+  const f=await setup();f.online();f.pending(true);
+  const input=f.tap();input.value='消してはいけない下書き';input.blur();
+  await waitFor(()=>f.store.records.get(f.id)?.submitted&&f.timers.length>0);
+  f.pending(false);
+  if(deleted)f.notFound('not found');else await f.external(base);
+  await f.app.syncTextDrafts();
+  const record=f.store.records.get(f.id);assert.equal(record.conflict,true);
+  assert.equal(record.submitted.board.objects[0].text,'消してはいけない下書き');
+  assert.match(f.ui.textStatus.textContent,/競合/);
  }
 });
 
-test('rejects changed snapshot, board switching during read, too long text and mismatched save response',async()=>{
- for(const invalidate of [
-  async f=>{const board=structuredClone(f.board);board.objects[0].text='other';f.app.historyRequest=async()=>({ok:true,editable:true,entry:{...f.entry,board,contentId:await historyId(board)}});},
-  async f=>{f.app.historyRequest=async()=>{f.view.currentId='different';return {ok:true,editable:true,entry:f.entry};};},
-  async f=>{f.ui.textInput.value='x'.repeat(201);},
-  async f=>{f.app.io.fetch=async()=>({ok:true,json:async()=>({ok:true,entry:f.entry})});},
- ]){
-  const f=await setup();f.open();f.ui.textInput.value='draft';await invalidate(f);await f.save();
-  assert.match(f.ui.textStatus.textContent,/履歴を保存できません/);
-  assert.equal(f.ui.textDialog.open,true);assert.equal(f.ui.textSave.disabled,false);
- }
-});
-
-test('prevents concurrent saves and escape while saving; does not replace a newer display',async()=>{
- const f=await setup();f.open();f.ui.textInput.value='draft';
- let resume,entered;const gate=new Promise(resolve=>{resume=resolve;}),started=new Promise(resolve=>{entered=resolve;});
- const original=f.app.io.fetch;f.app.io.fetch=async(...args)=>{entered();await gate;return original(...args);};
- const saving=f.save();
- assert.equal(f.ui.textSave.disabled,true);
- let prevented=false;f.ui.textDialog.fire('cancel',{preventDefault:()=>{prevented=true;}});
- assert.equal(prevented,true);
- await f.save();await started;
- f.view.currentId='newer';resume();await saving;
- assert.equal(f.calls.filter(([a])=>a==='https://example.invalid/realtime').length,1);
- assert.equal(f.calls.some(([a])=>a==='draw'),false);
- assert.equal(f.ui.textDialog.open,false);
-});
-
-test('server conflict does not overwrite or fall back, GAS fallback still verifies the saved response',async()=>{
- const f=await setup();f.open();f.ui.textInput.value='draft';
- f.app.io.fetch=async(url,o)=>{f.calls.push([url,JSON.parse(o.body)]);return {ok:true,json:async()=>({ok:false,error:'history conflict'})};};
- await f.save();assert.match(f.ui.textStatus.textContent,/別の画面/);
- assert.equal(f.calls.filter(([a])=>a==='https://example.invalid/realtime').length,1);
- assert.equal(f.calls.some(([a])=>a==='https://example.invalid/gas'),false);
- assert.equal(f.ui.textDialog.open,true);
- const g=await setup();g.open();g.ui.textInput.value='draft';
- const original=g.app.io.fetch;g.app.io.fetch=async(url,o)=>url.includes('realtime')?{ok:false,status:503}:original(url,o);
- await g.save();assert.equal(g.ui.textDialog.open,false);assert.ok(g.calls.some(([a])=>a==='https://example.invalid/gas'));
-});
-
-test('a save rejection without a message stays in the dialog',async()=>{
- const f=await setup();f.open();f.ui.textInput.value='draft';
- f.app.historyRequest=async()=>{throw null;};
- await f.save();assert.equal(f.ui.textDialog.open,true);assert.match(f.ui.textStatus.textContent,/通信結果を確認できません/);
+test('storage read failure does not hide authoritative drawing or open an unsavable editor',async()=>{
+ const f=await setup();f.store.get=async()=>{throw Error('storage');};
+ assert.equal(await f.app.previewTextDraft(f.board,f.id),f.board);
+ assert.match(f.ui.textStatus.textContent,/読み込めません/);
+ assert.equal(f.tap(),undefined);
 });
