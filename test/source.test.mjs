@@ -89,6 +89,7 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(env.els.login.hidden,true);
  assert.equal(env.els.logout.hidden,false);
  assert.equal(env.els['pptx-save'].hidden,false);
+ assert.equal(env.els['post-link'].hidden,false);assert.equal(env.els['post-link'].href,'https://example.invalid/whiteboard/post/');
  assert.ok(env.storage.get('wb-session'));
  assert.equal(app.getState().rev,'1');
  authOk=false;

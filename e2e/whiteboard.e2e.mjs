@@ -29,6 +29,9 @@ const {outputFiles: [bundle]} = await build({
 const htmlTemplate = await readFile('index.html', 'utf8');
 const {outputFiles:[postBundle]}=await build({entryPoints:['post.mjs'],bundle:true,platform:'browser',format:'iife',target:'es2022',write:false});
 const postHtml=await readFile('post.html','utf8');
+const magicHtml=await readFile('magic.html','utf8');
+const {outputFiles:[magicBundle]}=await build({entryPoints:['magic.mjs'],bundle:true,platform:'browser',format:'iife',target:'es2022',write:false});
+let adminToken='a'.repeat(64);
 let pendingPost=null,postFails=false;const postRequests=[];
 
 const state = {
@@ -65,6 +68,11 @@ const server = createServer((req, res) => {
           res.end(JSON.stringify(state.noBoard
             ? {ok: true, rev: '0'}
             : {ok: true, rev: String(state.rev), board: state.board}));
+        } else if(j.action?.startsWith('magic_admin_')){
+          if(j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
+          if(j.action==='magic_admin_revoke')adminToken=null;
+          if(j.action==='magic_admin_issue'||j.action==='magic_admin_rotate')adminToken=j.newToken;
+          res.end(JSON.stringify({ok:true,active:!!adminToken,token:adminToken}));
         } else if(j.action==='publish_view'){
           postRequests.push(j);
           if(postFails){res.statusCode=503;res.end('{}');return;}
@@ -94,9 +102,11 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ok: false, error: 'login required'}));
     return;
   }
-  if(url.pathname==='/post/app.js'){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
-  if(url.pathname==='/post/'){res.setHeader('content-type','text/html');res.end(postHtml);return;}
-  if (url.pathname.endsWith('/config.js')) {
+  if(url.pathname==='/magic/app.js'){res.setHeader('content-type','text/javascript');res.end(magicBundle.contents);return;}
+  if(url.pathname==='/magic/'){res.setHeader('content-type','text/html');res.end(magicHtml);return;}
+  if(['/post/app.js','/whiteboard/post/app.js'].includes(url.pathname)){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
+  if(['/post/','/whiteboard/post/'].includes(url.pathname)){res.setHeader('content-type','text/html');res.end(postHtml);return;}
+  if (['/config.js','/whiteboard/config.js'].includes(url.pathname)) {
     res.setHeader('content-type', 'text/javascript');
     res.end(`window.BOARD_ENDPOINT='http://127.0.0.1:${server.address().port}/gas';window.GOOGLE_CLIENT_ID='dummy-client-id';`);
     return;
@@ -503,6 +513,8 @@ try {
       await p.waitForSelector('#preview svg');await p.locator('#post-button').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('通常配信で投稿を受理'));
       await waitText(page,'投稿の図');
+      assert.equal(await page.locator('#post-link').isVisible(),true);
+      assert.match(await page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
       postFails=true;
       await p.locator('#json').fill(JSON.stringify(board(1001,'予備の図')));
       await p.locator('#post-button').click();
@@ -511,6 +523,42 @@ try {
       postFails=false;
       await waitText(page,'予備の図');
     }finally{postFails=false;await context.close();}
+  });
+  await check('マジックリンク管理: 既存の閲覧セッションでは管理不可、Googleログイン後にコピー・再発行・無効化',async()=>{
+    const {context,page:p}=await newPage({width:390,height:844});
+    try{
+      await p.goto(base+'post/#magic=dummy-magic-token');
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      await p.getByRole('link',{name:'マジックリンク管理'}).click();
+      await p.waitForSelector('#dummy-login');
+      assert.equal(await p.locator('#management').isHidden(),true);
+      await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
+      await p.click('#copy-link');
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクをコピーしました');
+      assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),base+'#magic='+adminToken);
+      // A freshly opened browser using the single link can reach the posting
+      // page using the same authentication session, not a second share token.
+      const {context:shareContext,page:share}=await newPage({width:390,height:844});
+      try{
+        await share.goto(base+'#magic='+adminToken);
+        await share.waitForSelector('#post-link:not([hidden])');
+        await share.locator('#post-link').click();
+        await share.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      }finally{await shareContext.close();}
+
+      const old=adminToken;p.once('dialog',x=>x.dismiss());await p.click('#rotate');assert.equal(adminToken,old);
+      p.once('dialog',x=>x.accept());await p.click('#rotate');
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
+      assert.notEqual(adminToken,old);
+      p.once('dialog',x=>x.accept());await p.click('#revoke');
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを無効化しました');
+      assert.equal(adminToken,null);
+      assert.equal(await p.locator('#copy-link').isDisabled(),true);
+      await p.click('#issue');await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
+      assert.match(adminToken,/^[a-f0-9]{64}$/);
+      await p.reload();await p.waitForSelector('#dummy-login');
+      assert.equal(await p.locator('#management').isHidden(),true);
+    }finally{await context.close();}
   });
   console.log(`\n${results.length} e2e checks passed`);
 } finally {

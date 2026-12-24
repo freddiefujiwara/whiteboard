@@ -1,0 +1,46 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createMagicAdmin} from '../magic.mjs';
+function env(opts={}){
+ const els={},calls=[],cap={},token='f'.repeat(64),state={token:opts.empty?null:token};
+ const document={getElementById:id=>els[id]??={listeners:{},addEventListener(k,v){this.listeners[k]=v;}}};
+ const google={accounts:{id:{initialize(o){cap.login=o.callback;},renderButton(){cap.ready=true;}}}};
+ const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',google:opts.delay?null:google,confirm:()=>opts.yes!==false};
+ const e={document,window,location:{href:'https://example.invalid/whiteboard/magic/'},fetch:async(u,o)=>{
+  const b=JSON.parse(o.body);calls.push(b);
+  if(opts.fail||b.action==='magic_admin_'+opts.failAction)return {ok:true,status:200,json:async()=>({ok:false,error:'forbidden'})};
+  if(b.action==='magic_admin_revoke')state.token=null;
+  if(b.action==='magic_admin_issue'||b.action==='magic_admin_rotate')state.token=b.newToken;
+  return {ok:true,status:200,json:async()=>opts.invalid?{ok:true,active:true,token:'x'}:{ok:true,active:!!state.token,token:state.token}};
+ },AbortSignal:{timeout:x=>x},crypto:{getRandomValues:b=>b.fill(7)},navigator:{clipboard:{writeText:async x=>{if(opts.clipFail)throw Error();cap.clip=x;}}},setTimeout:f=>cap.timer=f};
+ return {e,els,calls,cap,token,state,google};
+}
+test('Google auth only, one link for display and posting, explicit rotation and revoke',async()=>{
+ const {e,els,calls,cap,token}=env();const app=createMagicAdmin(e);
+ assert.equal(els.management.hidden,true);assert.equal(els.rotate.disabled,true);
+ await app.copy();await app.mutate('revoke');await app.authenticate({});assert.equal(calls.length,0);
+ await cap.login({credential:'google'});
+ assert.equal(els.management.hidden,false);assert.equal(els.issue.disabled,true);
+ await els['copy-link'].listeners.click();assert.equal(cap.clip,'https://example.invalid/whiteboard/#magic='+token);
+ await app.mutate('issue');assert.equal(calls.length,1);
+ await els.rotate.listeners.click();assert.equal(calls.at(-1).expectedToken,token);assert.equal(calls.at(-1).newToken,'07'.repeat(32));
+ await els.revoke.listeners.click();assert.equal(calls.at(-1).action,'magic_admin_revoke');assert.equal(els.issue.disabled,false);
+ await app.mutate('rotate');assert.equal(calls.length,3);
+ await els.issue.listeners.click();assert.equal(calls.at(-1).expectedToken,null);assert.equal(els.state.textContent,'発行済み');
+ els.lock.listeners.click();assert.equal(els.management.hidden,true);
+});
+test('confirms destructive actions, rejects login failures and handles browser/API errors',async()=>{
+ const a=env({yes:false,clipFail:true});const app=createMagicAdmin(a.e);await a.cap.login({credential:'x'});
+ await app.mutate('rotate');await app.mutate('revoke');assert.equal(a.calls.length,1);
+ await app.copy();assert.equal(a.els.status.textContent,'コピーできませんでした');
+ const b=env({fail:true});createMagicAdmin(b.e);await b.cap.login({credential:'x'});assert.equal(b.els.management.hidden,true);
+ const c=env({failAction:'rotate'});createMagicAdmin(c.e);await c.cap.login({credential:'x'});await c.els.rotate.listeners.click();assert.match(c.els.status.textContent,/結果を確認できません/);assert.equal(c.els.management.hidden,true);
+ const d=env({invalid:true});createMagicAdmin(d.e);await d.cap.login({credential:'x'});assert.equal(d.els.management.hidden,true);
+ const f=env({endpoint:''});createMagicAdmin(f.e);assert.equal(f.els.status.textContent,'認証未設定');
+ const g=env({delay:true,empty:true});createMagicAdmin(g.e);assert.ok(g.cap.timer);g.e.window.google=g.google;g.cap.timer();await g.cap.login({credential:'x'});assert.equal(g.els.state.textContent,'未発行');
+});
+test('busy prevents another action, copy, login or lock during request',async()=>{
+ const {e,els,cap,calls}=env();let unblock;
+ const original=e.fetch;e.fetch=async (...args)=>{if(JSON.parse(args[1].body).action==='magic_admin_rotate')await new Promise(r=>unblock=r);return original(...args)};
+ const app=createMagicAdmin(e);await cap.login({credential:'x'});
+ const p=app.mutate('rotate');await app.mutate('revoke');await app.copy();await app.authenticate({credential:'y'});els.lock.listeners.click();
+ assert.equal(calls.length,1);assert.equal(els.management.hidden,false);unblock();await p;assert.equal(calls.length,2);
+});

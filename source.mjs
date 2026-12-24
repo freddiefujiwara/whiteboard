@@ -232,6 +232,7 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
+ const postLink=document.getElementById('post-link');postLink.href=new URL(route.base+'post/',location.href).href;postLink.hidden=false;
  document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
 }
 async function onCredential(resp){
