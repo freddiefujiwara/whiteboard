@@ -94,7 +94,7 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(env.els['magic-link'].href,'https://example.invalid/whiteboard/magic/');
  assert.equal(env.els['edit-link'].hidden,false);
  assert.equal(env.els['edit-link'].href,'https://example.invalid/whiteboard/post/');
- assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'cred');
+ assert.equal(JSON.parse(env.storage.get('wb-session')).credential,undefined);
  assert.equal(app.getState().rev,'1');
  authOk=false;
  await app.onCredential({credential:'bad'});
@@ -839,14 +839,12 @@ test('snapshot becomes live when the live board matches the displayed figure',as
  await app.syncArchive();assert.ok(actions.includes('fallback_get'));
 });
 
-test('credential saved on the magic screen opens the display logged in',async()=>{
- const env=makeEnv({storage:{'wb-session':JSON.stringify({credential:'shared'})}});
- const bodies=[];
- env.fetch=async(url,o)=>{bodies.push(o?.body||'');if(o?.body?.includes('"auth"'))return {ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'})};return {ok:true,json:async()=>({ok:true,rev:'1',board})};}
+test('an existing board session survives removing legacy admin fields',async()=>{
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt',credential:'old',adminToken:'old'}),'wb-magic-credential':'old'}});
  createApp(env);await flush();
- assert.ok(bodies[0].includes('"credential":"shared"'));
- assert.equal(env.els.logout.hidden,false);
- assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'shared');
+ assert.equal(env.els.logout.hidden,false);assert.equal(env.storage.has('wb-magic-credential'),false);
+ assert.deepEqual(JSON.parse(env.storage.get('wb-session')),{endpoint:'https://example.invalid/wb/',viewToken:'vt'});
+ assert.equal(env.fetches.some(([,o])=>o?.body?.includes('old')),false);
 });
 
 test('other-tab login and logout reflect immediately',async()=>{

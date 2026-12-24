@@ -60,7 +60,7 @@ const server = createServer((req, res) => {
         if (j.action === 'auth') {
           state.counts.auth++; state.lastAuth = j;
           res.end(JSON.stringify(state.authOk
-            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token', admin: true, adminToken: 'dummy-admin-token'}
+            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token', admin: true}
             : {ok: false}));
         } else if (j.action === 'magic') {
           state.counts.magic++; state.lastMagic = j;
@@ -81,10 +81,10 @@ const server = createServer((req, res) => {
           for(const client of displayClients)client.write(`data: ${JSON.stringify(command)}\n\n`);
           res.end(JSON.stringify({ok:true,...command}));
         } else if(j.action?.startsWith('magic_admin_')){
-          if(j.adminToken!=='dummy-admin-token'&&j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
+          if(j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
           if(j.action==='magic_admin_revoke')adminToken=null;
           if(j.action==='magic_admin_issue'||j.action==='magic_admin_rotate')adminToken=j.newToken;
-          res.end(JSON.stringify({ok:true,active:!!adminToken,token:adminToken}));
+          res.end(JSON.stringify({ok:true,active:!!adminToken,token:adminToken,expiresAt:Math.floor(Date.now()/1000)+3600}));
         } else if(j.action==='publish_view'){
           postRequests.push(j);
           if(postFails){res.statusCode=503;res.end('{}');return;}
@@ -203,7 +203,7 @@ try {
 
   await check('セッションが保存され、リロード後もログイン不要', async () => {
     const saved = await page.evaluate(() => localStorage.getItem('wb-session'));
-    assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token' && JSON.parse(saved).adminToken === 'dummy-admin-token');
+    assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token' && JSON.parse(saved).adminToken === undefined && JSON.parse(saved).credential === undefined);
     assert.equal(await page.locator('#display-link').getAttribute('aria-current'), 'page');
     assert.equal(await page.locator('#post-link').isVisible(), true);
     assert.equal(await page.locator('#magic-link').isVisible(), true);
@@ -564,7 +564,7 @@ try {
       await p.getByRole('link',{name:'マジックリンク管理'}).click();
       await p.waitForSelector('#dummy-login');
       assert.deepEqual(await headerBox(),postHeader);
-      assert.match(await p.locator('#status').textContent(),/管理権限がありません/);
+      assert.match(await p.locator('#status').textContent(),/Googleログインが必要です/);
       assert.equal(await p.locator('#management').isHidden(),true);
       await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
       await p.click('#copy-link');
@@ -590,19 +590,18 @@ try {
       assert.equal(await p.locator('#copy-link').isDisabled(),true);
       await p.click('#issue');await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
       assert.match(adminToken,/^[a-f0-9]{64}$/);
-      await p.reload();await p.waitForSelector('#management:not([hidden])');
-      assert.equal(await p.locator('#status').textContent(),'管理者認証済み');
+      await p.reload();await p.waitForSelector('#dummy-login');
+      assert.equal(await p.locator('#management').isHidden(),true);
       assert.equal(await p.locator('a[aria-current="page"]').textContent(),'鍵');
-      // The Google credential saved here is the shared session: the display
-      // screen opens logged in, and coming back needs no second login.
+      // Board access survives navigation, but each new key page needs Google.
       await p.getByRole('link',{name:'表示'}).click();
       await waitText(p,'予備の図');
       assert.deepEqual(await headerBox(),postHeader);
       assert.equal(await p.locator('#logout').isVisible(),true);
       await p.locator('#magic-link').click();
-      await p.waitForSelector('#management:not([hidden])');
-      assert.equal(await p.locator('#dummy-login').count(),0);
-      assert.equal(await p.locator('#logout').isVisible(),true);
+      await p.waitForSelector('#dummy-login');
+      assert.equal(await p.locator('#management').isHidden(),true);
+      await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
       await p.click('#logout');assert.equal(await p.locator('#management').isHidden(),true);
       assert.equal(await p.evaluate(()=>localStorage.getItem('wb-session')),null);
       await p.reload();await p.waitForSelector('#dummy-login');

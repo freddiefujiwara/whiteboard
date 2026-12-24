@@ -1,10 +1,4 @@
-// One shared session for the display, post, and magic-admin screens.
-// Every screen restores, logs in, logs out, and watches for changes through
-// this module only; no screen keeps its own credential or restore path.
-// The saved object is the realtime session (endpoint/viewToken) plus, for a
-// Google login, the admin proof (adminToken issued by GAS, or the Google
-// credential until GAS issues one). A magic-link login is the same session
-// without the admin permission, so it cannot open magic administration.
+// Shared viewing and posting session. Google admin credentials never enter it.
 export const SESSION_KEY='wb-session';
 export const LEGACY_CREDENTIAL_KEY='wb-magic-credential';
 const text=value=>typeof value==='string'&&value?value:null;
@@ -13,13 +7,9 @@ export function normalizeSession(raw){
  const session={};
  if(text(raw.endpoint))session.endpoint=raw.endpoint;
  if(text(raw.viewToken))session.viewToken=raw.viewToken;
- if(text(raw.adminToken))session.adminToken=raw.adminToken;
- if(text(raw.credential))session.credential=raw.credential;
- if(raw.admin===true||session.adminToken)session.admin=true;
  return Object.keys(session).length?session:null;
 }
 export const isLoggedIn=session=>Boolean(session?.endpoint&&session?.viewToken);
-export const hasAdmin=session=>Boolean(session?.adminToken||session?.credential);
 export function readSession(storage){
  try{return normalizeSession(JSON.parse(storage.getItem(SESSION_KEY)||'null'));}catch{return null;}
 }
@@ -31,43 +21,15 @@ function writeSession(storage,session){
  }catch{}
  return session;
 }
-// Merge an auth/magic response into the previous session. Logging in again
-// (including by magic link) never drops an admin permission already held.
-export function mergeSession(previous,response,credential){
+export function mergeSession(previous,response){
  const next=normalizeSession(response)??{};
  if(!next.endpoint)next.endpoint=previous?.endpoint;
  if(!next.viewToken)next.viewToken=previous?.viewToken;
- if(!next.adminToken&&previous?.adminToken)next.adminToken=previous.adminToken;
- const kept=next.adminToken?null:text(credential)??previous?.credential;
- if(kept)next.credential=kept;else delete next.credential;
- if(next.adminToken||next.credential)next.admin=true;else delete next.admin;
  return normalizeSession(next);
 }
-export function saveSession(storage,session,credential){
- return writeSession(storage,mergeSession(readSession(storage),session,credential));
-}
-export function saveCredential(storage,credential){
- return writeSession(storage,mergeSession(readSession(storage),{},credential));
-}
-export function readCredential(storage){
- const saved=readSession(storage);
- if(saved?.credential)return saved.credential;
- let legacy=null;try{legacy=storage.getItem(LEGACY_CREDENTIAL_KEY);}catch{}
- if(text(legacy)){saveCredential(storage,legacy);return legacy;}
- return null;
-}
-// Drop only the admin proof (expired credential / rejected admin token);
-// the shared viewing session itself stays logged in on every screen.
-export function clearAdmin(storage){
- const saved=readSession(storage);
- if(!saved)return null;
- const {adminToken,credential,admin,...rest}=saved;
- return writeSession(storage,normalizeSession(rest));
-}
-export const clearCredential=clearAdmin;
 export function clearSession(storage){writeSession(storage,null);}
 
-async function postJson(env,body){
+export async function postJson(env,body){
  const res=await env.fetch(env.window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:env.AbortSignal.timeout(30000),body:JSON.stringify(body)});
  const data=await res.json();
  if(!res.ok||data?.ok!==true)throw Object.assign(Error(data?.error||'auth failed'),{authRejected:data?.error==='forbidden'});
@@ -78,71 +40,22 @@ async function postJson(env,body){
 // same state immediately; a screen handles its own login/logout directly.
 export function createSharedSession(env,onChange=()=>{}){
  const storage=env.localStorage;
- let current=null,revision=0,upgrading=false;
+ let current=null,revision=0;
  const apply=(session,external=false)=>{current=session;revision++;if(external)onChange(session);return session;};
- const restore=()=>{
-  let saved=readSession(storage);
-  if(!saved?.credential&&!saved?.adminToken){
-   const legacy=readCredential(storage);
-   if(legacy)saved=readSession(storage);
-  }
-  apply(saved);
-  // A session saved before admin tokens existed holds only the ~1-hour
-  // Google credential. Exchange it for the 30-day admin token in the
-  // background on whichever screen opens first, instead of letting it
-  // expire and cutting only the magic screen.
-  if(isLoggedIn(saved)&&saved.credential&&!saved.adminToken&&env.window.BOARD_ENDPOINT&&!upgrading){
-   upgrading=true;
-   login({action:'auth',credential:saved.credential},true)
-    .catch(()=>{})
-    .finally(()=>{upgrading=false;});
-  }
-  return saved;
- };
- const login=async(body,notify=false)=>{
+ const restore=()=>apply(writeSession(storage,readSession(storage)));
+ const login=async body=>{
   const started=revision;
-  let data;
-  try{data=await postJson(env,body);}
-  catch(error){
-   // Only an explicit rejection means the credential expired; a transient
-   // network/GAS failure must never drop the saved session. If another
-   // tab changed the session meanwhile, its state wins.
-   if(error.authRejected&&started===revision&&body.credential&&!readSession(storage)?.adminToken)apply(clearAdmin(storage));
-   throw error;
-  }
+  const data=await postJson(env,body);
   if(started!==revision)return current;
-  // Merge against the freshest saved session, not this tab's stale copy,
-  // so a login here cannot clobber another tab's newer permission.
-  const session=mergeSession(readSession(storage),data,body.credential);
+  const session=mergeSession(current??readSession(storage),data);
   if(!isLoggedIn(session)||!/^https?:\/\//.test(session.endpoint))throw Error('auth failed');
-  return apply(writeSession(storage,session),notify);
+  return apply(writeSession(storage,session));
  };
  const manager={
   get session(){return current;},
   restore,
   loginGoogle:credential=>login({action:'auth',credential}),
   loginMagic:token=>login({action:'magic',token}),
-  // Admin operations carry the shared session's admin proof, whichever
-  // screen obtained it. A rejected proof is dropped, not the session.
-  adminRequest:async(action,fields={})=>{
-   const started=revision;
-   const saved=readSession(storage)??current;
-   const proof=saved?.adminToken?{adminToken:saved.adminToken}:{credential:saved?.credential};
-   let result;
-   try{result=await postJson(env,{action,...proof,...fields});}
-   catch(error){
-    // Only an explicit rejection drops the admin proof; a transient
-    // failure keeps the shared session exactly as it was.
-    if(error.authRejected&&started===revision)apply(clearAdmin(storage));
-    throw error;
-   }
-   if(started!==revision)throw Error('session changed');
-   // GAS re-issues the admin token on admin calls: rolling renewal keeps
-   // the same session alive instead of expiring 30 days after login.
-   if(typeof result.adminToken==='string'&&result.adminToken)
-    apply(writeSession(storage,mergeSession(readSession(storage),{adminToken:result.adminToken})));
-   return result;
-  },
   logout:()=>{
    clearSession(storage);
    try{(env.google??env.window.google)?.accounts?.id?.disableAutoSelect();}catch{}
@@ -178,13 +91,11 @@ export function createScreenSession(env,{show,onFailure,onPending}){
  };
  return {
   get session(){return shared.session;},
-  adminRequest:shared.adminRequest,
   authenticate,
   start:()=>{
    const saved=shared.restore();
    const token=new URLSearchParams((location.hash??'').slice(1)).get('magic');
    if(window.BOARD_ENDPOINT&&token)return authenticate({token});
-   if(window.BOARD_ENDPOINT&&!isLoggedIn(saved)&&saved?.credential)return authenticate({credential:saved.credential});
    return show(saved,'restore');
   },
   logout:()=>show(shared.logout(),'logout'),
