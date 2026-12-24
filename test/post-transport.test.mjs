@@ -61,3 +61,12 @@ test('history update is realtime first, safe fallback with same id and digest, d
  }
  assert.equal(fallback,1);
 });
+test('history reads fall back to GAS for unavailable realtime, preserving request',async()=>{
+ const {readHistory}=await import('../post-transport.mjs');
+ const body={action:'history_get',id:'a'.repeat(64),token:'dummy'};
+ const calls=[];
+ assert.deepEqual(await readHistory({...env,body,fetch:async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return u===env.session.endpoint?fake({},403):fake({ok:true,entry:{id:body.id}});}}),{ok:true,entry:{id:body.id}});
+ assert.deepEqual(calls.map(c=>c[1]),[body,body]);
+ assert.deepEqual(await readHistory({...env,body,fetch:async(u)=>{if(u===env.session.endpoint)throw Error('offline');return fake({ok:true});}}),{ok:true});
+ await assert.rejects(readHistory({...env,body,fetch:async()=>fake({},500)}));
+});

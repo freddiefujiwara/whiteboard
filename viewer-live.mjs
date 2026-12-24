@@ -74,6 +74,8 @@ export function installLiveFeed(app){
  async function applyHistoryChange(command){
   if(!isHistoryId(command.id)||!Number.isSafeInteger(command.cursor)||command.cursor<=(view.historyCursor??-1))return;
   view.historyCursor=command.cursor;
+  if(command.entry)await app.acceptHistoryEdit(command);
+  if(command.error&&view.historyMode&&view.currentId===command.id)app.setStatus('履歴同期の競合・拒否：保存済みの内容を再取得します');
   await app.refreshArchiveNow();
  }
  const delay=()=>view.errors>2?2000:app.pollIntervalMs;

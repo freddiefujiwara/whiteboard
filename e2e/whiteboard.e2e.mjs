@@ -134,10 +134,10 @@ const server = createServer((req, res) => {
           if(!old||(old.contentId??old.id)!==j.expectedContentId){res.end(JSON.stringify({ok:false,error:'history conflict'}));return;}
           const entry={...old,board:j.board,contentId:await historyId(j.board)};archives.set(j.id,entry);
           if(url.pathname==='/realtime'){
-            historyChanged={action:'history_updated',id:j.id,cursor:++historyCursor};
+            historyChanged={action:'history_updated',id:j.id,cursor:++historyCursor,entry,pending:true};
             for(const client of displayClients)client.write(`data: ${JSON.stringify(historyChanged)}\n\n`);
           }
-          res.end(JSON.stringify({ok:true,entry}));
+          res.end(JSON.stringify({ok:true,entry,...(url.pathname==='/realtime'?{pending:true}:{})}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
           if (j.action === 'write_view') { state.counts.writes++;res.end(JSON.stringify({ok:false}));return; }
