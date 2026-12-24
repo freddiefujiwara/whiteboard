@@ -2,7 +2,7 @@ import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
-import {createHistoryStore,makeEntry} from './history.mjs';
+import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
 import {boardDimensions} from './board-size.mjs';
 
 export function createApp(env){
@@ -12,8 +12,11 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-let historyIndex=0,pendingSync=null,syncTimer=null;
-const saveHistory=(board,revision)=>{if(historyStore)historyStore.add(makeEntry(board,revision,Date.now())).catch(()=>{});};
+let pendingSync=null,syncTimer=null,syncingBoard=null,historyMode=false;
+let historyWrites=Promise.resolve(), navigation=Promise.resolve();
+const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
+const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});};
+const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
 let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
 const IMAGE_DATA_URI=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
@@ -92,6 +95,24 @@ async function draw(scene){
  textLayer.replaceChildren(...textEls.map(t=>t.el));
  if(changed)fit();else{canvas.renderAll();layoutTextLayer();}
 }
+// On a reload, a lagging fallback response must not replace a newer board
+// already received by this browser. Do not read history until authenticated.
+function acceptBoard(j){return enqueue(async()=>{
+ if(!j.board||!(Number(j.rev)>Number(rev||0)))return false;
+ let cached=false;
+ if(!rev&&historyStore){
+  const entries=await historyStore.list().catch(()=>[]);
+  if(entries.length&&Number(entries[0].rev)>Number(j.rev)){j={board:entries[0].board,rev:entries[0].rev};cached=true;}
+ }
+ // A write_view is echoed back over both transports. Treat the echo as an
+ // acknowledgement, not a newly visited board or a reason to reset navigation.
+ if(sameBoard(j.board,pendingSync)||sameBoard(j.board,syncingBoard)){
+  rev=j.rev;document.body.dataset.revision=rev;last=Date.now();return false;
+ }
+ await draw(j.board);
+ rev=j.rev;last=Date.now();historyMode=false;pendingSync=null;saveHistory(j.board,rev);
+ document.body.dataset.revision=rev;return !cached;
+});}
 function delay(){return errors>2?2000:500;}
 async function poll(){
  if(document.hidden||!linked||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
@@ -103,10 +124,8 @@ async function poll(){
    body:JSON.stringify({action:'read_view',token:realtime.viewToken,after:rev})}),j=await res.json();
   const received=performance.now();
   if(!res.ok||!j.ok)throw Error();
-  if(j.board&&Number(j.rev)>Number(rev||0)){
-   await draw(j.board);
+  if(await acceptBoard(j)){
    const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
-   rev=j.rev;last=Date.now();historyIndex=0;pendingSync=null;saveHistory(j.board,rev);
    data.receivedMs=String(Math.round(drawn-start));
    data.receivedAtMs=String(Math.round(performance.timeOrigin+received));
    data.renderedAtMs=String(Math.round(performance.timeOrigin+drawn));
@@ -115,7 +134,7 @@ async function poll(){
    data.revision=rev;
    reportTiming(rev,requested,received,drawn);
   }
-  errors=0;status.textContent=rev?'接続中':'取得中';
+  errors=0;status.textContent=historyMode?'履歴表示中':rev?'接続中':'取得中';
  }catch{errors++;if(!sseHealthy)status.textContent='再接続中';}
  finally{inFlight--;}
 }
@@ -140,10 +159,10 @@ function connectSse(){
  const u=new URL(realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
  u.searchParams.set('t',realtime.viewToken);
  const es=new EventSource(u);
- es.onopen=()=>{sseHealthy=true;status.textContent=rev?'接続中':'取得中';};
+ es.onopen=()=>{sseHealthy=true;status.textContent=historyMode?'履歴表示中':rev?'接続中':'取得中';};
  es.onmessage=async ev=>{
   try{const j=JSON.parse(ev.data);
-   if(j.board&&Number(j.rev)>Number(rev||0)){const received=performance.now();await draw(j.board);sseHealthy=true;rev=j.rev;last=Date.now();historyIndex=0;pendingSync=null;saveHistory(j.board,rev);document.body.dataset.revision=rev;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
+   const received=performance.now();if(await acceptBoard(j)){sseHealthy=true;status.textContent='接続中';reportTiming(rev,received,received,performance.now());}
   }catch{}
  };
  es.onerror=()=>{sseHealthy=false;es.close();setTimeout(connectSse,3000);};
@@ -212,23 +231,36 @@ if(validBuild(currentBuild)){
 
 
 async function syncPending(){
- if(!pendingSync||!realtime?.viewToken)return;
- const board=pendingSync;
+ if(!pendingSync||!realtime?.viewToken||syncingBoard)return;
+ const board=syncingBoard=pendingSync;
+ let retry=false;
  try{
   const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},
    body:JSON.stringify({action:'write_view',token:realtime.viewToken,board})});
   const j=await r.json();if(!j.ok)throw Error();
-  rev=j.rev;if(pendingSync===board)pendingSync=null;
- }catch{clearTimeout(syncTimer);syncTimer=setTimeout(syncPending,5000);}
+  await enqueue(()=>{
+   if(Number(j.rev)>Number(rev)){rev=j.rev;document.body.dataset.revision=rev;}
+   if(pendingSync===board)pendingSync=null;
+  });
+ }catch{retry=pendingSync===board;if(retry){clearTimeout(syncTimer);syncTimer=setTimeout(syncPending,5000);}}
+ finally{syncingBoard=null;if(!retry)syncPending();}
 }
-async function navigateHistory(delta){
- const entries=historyStore?await historyStore.list().catch(()=>[]):[];
- const target=Math.min(Math.max(historyIndex+delta,0),entries.length-1);
- if(!entries.length||target===historyIndex)return;
- historyIndex=target;
- const entry=entries[target];
- await draw(entry.board);status.textContent='履歴表示中';
- pendingSync=entry.board;syncPending();
+function navigateHistory(delta){
+ const step=async()=>{
+  await historyWrites;
+  const entries=historyStore?await historyStore.list().catch(()=>[]):[];
+  if(!entries.length)return;
+  // Find the displayed board instead of relying on an index that an incoming
+  // echo or insertion can invalidate. The selected board stays at its place.
+  const index=Math.max(0,entries.findIndex(entry=>sameBoard(entry.board,currentBoard)));
+  const target=Math.min(Math.max(index+delta,0),entries.length-1);
+  if(target===index)return;
+  const entry=entries[target];
+  await draw(entry.board);
+  historyMode=true;status.textContent='履歴表示中';
+  pendingSync=entry.board;syncPending();
+ };
+ return enqueue(step);
 }
 document.getElementById('history-prev').addEventListener('click',()=>navigateHistory(1));
 document.getElementById('history-next').addEventListener('click',()=>navigateHistory(-1));

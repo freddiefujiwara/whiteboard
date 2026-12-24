@@ -25,6 +25,8 @@ test('prune keeps newest 20 and dedupes hash',()=>{
  assert.equal(pruneEntries(dup)[0].rev,'2');
  const sameTime=[makeEntry(board('a'),1,5),makeEntry(board('b'),2,5)];
  assert.equal(pruneEntries(sameTime)[0].rev,'2');
+ const lateOlder=[makeEntry(board('a'),1,10),makeEntry(board('b'),2,5)];
+ assert.equal(pruneEntries(lateOlder)[0].rev,'2');
 });
 
 function fakeIdb(opts={}){
