@@ -9,7 +9,7 @@ import {HISTORY_LIMIT} from '../history.mjs';
 const LIMIT=2;
 // Old CIT used Date.now(), rather than the new UUID marker. Scope this
 // maintenance to runs that predate the 2026-12-25 JST approval.
-const LAST_LEGACY_RUN=Date.parse('2026-12-24T23:32:00Z');
+const LAST_LEGACY_RUN=Date.parse('2026-12-24T23:48:24Z');
 
 const legacyBoard=(title,sub)=>canonicalBoard({schema:1,demo:true,objects:[
  {id:'bg',type:'rect',x:0,y:0,w:1200,h:675,color:'#ffffff'},
