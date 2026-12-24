@@ -400,8 +400,11 @@ window.addEventListener('popstate',()=>enqueue(onPopState));
 document.getElementById('logout').addEventListener('click',()=>{shared.logout();location.replace(new URL(route.base,location.href).href);});
 
 document.getElementById('pptx-save').addEventListener('click',async()=>{
- if(!currentBoard){status.textContent='図がありません';return;}
- try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='保存しました';}
+ const board=currentBoard;
+ if(!board){status.textContent='図がありません';return;}
+ // Use the displayed board's URL ID, never the address bar's query or fragment.
+ const id=await historyId(board,env.crypto).catch(()=>null);
+ try{await env.saveBoardAsPptx(board,env.PptxGenJS,id?`${id}.pptx`:undefined);status.textContent='保存しました';}
  catch{status.textContent='保存失敗';}
 });
 return {fit,draw,poll,navigateHistory,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,syncArchive,openSnapshot,get keepAwake(){return keepAwake;},

@@ -20,6 +20,7 @@ GASのスクリプトプロパティと権限のある呼び出し側だけで�
   省略時または `orientation: "landscape"` は1200×675、`orientation: "portrait"` は675×1200です。
   画面の縦横にかかわらず全体を等倍拡縮して中央に表示します。
   資料の向きは自動回転せず、PowerPointも同じ向きで保存します。
+  PowerPointのファイル名は表示中の図の個別URLにあるIDを使った `<id>.pptx` です。IDを算出できないときは `whiteboard.pptx` になります。
    `rect/text/line/image` に対応します。
   Fabric.jsの内部JSONを無制限に受け付けるのではなく、許可した
   部品だけを同じ描画ライブラリで扱います。画像は外部URLではなく
