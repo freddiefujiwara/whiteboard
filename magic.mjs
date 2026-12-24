@@ -25,7 +25,7 @@ export function createMagicAdmin(env){
   unlocked=true;status.textContent='管理者認証済み';refresh();
   busy=true;refresh();
   try{await load('magic_admin_status');status.textContent='管理者認証済み';}
-  catch{unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}
+  catch(error){if(error.authRejected){unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}else status.textContent='状態を確認できません。セッションは保持しています。再読み込みしてください。';}
   finally{busy=false;refresh();}
  };
  const sync=session=>{
@@ -89,7 +89,7 @@ export function createMagicAdmin(env){
    const fields={expectedToken:token};
    if(action!=='revoke')fields.newToken=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
    await load('magic_admin_'+action,fields);status.textContent=action==='revoke'?'リンクを無効化しました':'リンクを発行しました';
-  }catch{unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';}
+  }catch(error){if(error.authRejected){unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';startLogin();}else status.textContent='結果を確認できません。セッションは保持しています。再読み込みして現在の状態を確認してください。';}
   finally{busy=false;refresh();}
  };
  const copy=async()=>{

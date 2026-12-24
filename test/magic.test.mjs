@@ -54,7 +54,7 @@ test('restores saved admin session on reload, clears it when expired',async()=>{
  const tick=()=>new Promise(r=>setTimeout(r,0));
  const a=env({storage:{'wb-magic-credential':'saved'}});createMagicAdmin(a.e);await tick();
  assert.equal(a.els.management.hidden,false);assert.equal(a.calls[0].credential,'saved');
- assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(JSON.parse(a.store.get('wb-session')).credential,'saved');assert.equal(a.calls[0].credential,'saved');assert.equal(a.store.has('wb-magic-credential'),false);
+ assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');assert.equal(JSON.parse(a.store.get('wb-session')).credential,undefined);assert.equal(a.calls[0].credential,'saved');assert.equal(a.store.has('wb-magic-credential'),false);
  const b=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/',viewToken:'vt',credential:'stale'})},fail:true});createMagicAdmin(b.e);await tick();
  assert.equal(b.els.management.hidden,true);
  assert.deepEqual(JSON.parse(b.store.get('wb-session')),{endpoint:'https://example.invalid/',viewToken:'vt'});
@@ -152,4 +152,29 @@ test('no history object or hash, and storage events during a request are ignored
  assert.equal(b.els.management.hidden,false);
  b.cap.unblock();await tick();
  assert.equal(b.els.management.hidden,false);
+});
+
+test('transient status failure keeps management and the session',async()=>{
+ const tick=()=>new Promise(r=>setTimeout(r,0));
+ const a=env({failAction:'status',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt',adminToken:'at'})}});
+ // failAction only fails magic_admin_status with a non-forbidden error path:
+ a.e.fetch=async(u,o)=>{const b=JSON.parse(o.body);a.calls.push(b);
+  if(b.action==='magic_admin_status')throw Error('down');
+  return {ok:true,status:200,json:async()=>({ok:true,active:true,token:a.token})};};
+ createMagicAdmin(a.e);await tick();await tick();
+ assert.equal(a.els.management.hidden,false);
+ assert.match(a.els.status.textContent,/セッションは保持/);
+ assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');
+});
+
+test('transient mutate failure keeps management unlocked',async()=>{
+ const a=env();const app=createMagicAdmin(a.e);
+ await a.cap.login({credential:'x'});
+ assert.equal(a.els.management.hidden,false);
+ const original=a.e.fetch;
+ a.e.fetch=async(...args)=>{if(JSON.parse(args[1].body).action==='magic_admin_rotate')throw Error('down');return original(...args);};
+ await app.mutate('rotate');
+ assert.equal(a.els.management.hidden,false);
+ assert.match(a.els.status.textContent,/セッションは保持/);
+ assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');
 });
