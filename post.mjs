@@ -1,5 +1,5 @@
 import {boardDimensions} from './board-size.mjs';
-import {validatePost,request,publish,insertHistory,updateHistory} from './post-transport.mjs';
+import {validatePost,request,publish,insertHistory,updateHistory,readHistory} from './post-transport.mjs';
 import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 import {createGoogleLogin} from './screen-login.mjs';
 import {createHistoryStore} from './history.mjs';
@@ -42,7 +42,7 @@ export function createPostApp(env){
   try{
    let found=null;
    try{
-    const result=await request(fetch,AbortSignal,gateway,{action:'history_get',token:session.viewToken,id:editId,edit:true});
+    const result=await readHistory({fetch,AbortSignal,gateway,session,body:{action:'history_get',token:session.viewToken,id:editId,edit:true}});
     const entry=await checkedSnapshot(result.entry,editId,crypto);
     found=entry.board;
     if(result.editable===true)editContentId=entry.contentId??editId;
@@ -92,9 +92,9 @@ export function createPostApp(env){
   inFlight=true;refresh();status.textContent='履歴を保存中…';
   try{
    const contentId=await historyId(board,crypto);
-   const {entry}=await updateHistory({fetch,AbortSignal,gateway,session,id:editId,expectedContentId:editContentId,board,onFallback:()=>{status.textContent='通常配信の応答が取得できないためGASへ保存中…';}});
+   const {entry,pending}=await updateHistory({fetch,AbortSignal,gateway,session,id:editId,expectedContentId:editContentId,board,onFallback:()=>{status.textContent='通常配信の応答が取得できないためGASへ保存中…';}});
    if(entry?.id!==editId||(entry.contentId??entry.id)!==contentId)throw Error('保存内容を確認できません');
-   editContentId=contentId;status.textContent='同じURLで履歴を保存しました';
+   editContentId=contentId;status.textContent=pending?'同じURLで履歴を保存しました（GAS同期中）':'同じURLで履歴を保存しました';
   }catch(e){status.textContent='履歴を保存できません：'+e.message;}
   finally{inFlight=false;refresh();}
  });

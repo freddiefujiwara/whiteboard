@@ -77,7 +77,8 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=
    const data=await checkedSnapshot(result.entry,meta.id).catch(()=>{throw Error('history read failed');});
    const record=snapshotRecord(data,Date.now());
    await store.merge(record);
-   if(data.contentId)await onUpdated(record);
+   if(data.contentId||entry?.contentId)await onUpdated(record);
+   if(entry?.contentId&&!data.contentId)await store.remove(entry.hash);
   }
   // Remove a cached original after the verified replacement is stored. A live
   // read on another tab can still have added the old content as a local entry.

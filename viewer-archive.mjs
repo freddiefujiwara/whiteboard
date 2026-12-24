@@ -1,7 +1,7 @@
 import {makeEntry} from './history.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,checkedSnapshot,snapshotRecord,editedEntryId} from './history-sync.mjs';
 import {historyTimeline,sameBoard,showHistoryArrows,STATUS} from './viewer-history.mjs';
-import {reconcileFallback} from './post-transport.mjs';
+import {reconcileFallback,readHistory} from './post-transport.mjs';
 import {jsonPost} from './transport.mjs';
 import {realtimeUrl,readView} from './viewer-live.mjs';
 
@@ -39,6 +39,7 @@ export function installArchive(app){
  const {io,view,address}=app;
  let timer=null,syncing=false,refreshRequested=false;
  app.historyRequest=async(action,params)=>{
+  if(action==='history_list'||action==='history_get')return readHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session:view.realtime,body:{action,token:view.realtime.viewToken,...params}});
   const r=await jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action,token:view.realtime.viewToken,...params},{signal:io.AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('history unavailable');return r.json();
  };
@@ -76,6 +77,14 @@ export function installArchive(app){
  const onUpdated=entry=>app.enqueue(async()=>{
   if(view.historyMode&&view.currentId===entry.remoteId)await app.draw(entry.board,entry.remoteId);
  });
+ app.acceptHistoryEdit=async notice=>{
+  const entry=await checkedSnapshot(notice.entry,notice.id);
+  const record=snapshotRecord(entry,Date.now());
+  await app.enqueue(async()=>{
+   if(app.historyStore)await app.historyStore.merge(record);
+   if(view.historyMode&&view.currentId===entry.id)await app.draw(entry.board,entry.id);
+  });
+ };
  app.syncArchive=async()=>{
   if(!app.historyEnabled||!view.linked||io.document.hidden||syncing)return;
   syncing=true;

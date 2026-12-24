@@ -173,7 +173,7 @@ test('only a verified shared entry can be edited in place, with conflict and ret
  reply={ok:true,entry:{id,contentId:'f'.repeat(64)}};await a.els['save-history'].listeners.click();assert.match(a.els.status.textContent,/保存内容を確認できません/);
  reply={ok:true,entry:{id,contentId}};await a.els['save-history'].listeners.click();assert.match(a.els.status.textContent,/同じURLで履歴を保存しました/);
  assert.equal(a.calls.at(-1).id,id);assert.equal(a.calls.at(-1).expectedContentId,id);assert.equal(a.cap.replaced,undefined);
- await a.els['save-history'].listeners.click();assert.equal(a.calls.at(-1).expectedContentId,contentId);
+ reply={ok:true,entry:{id,contentId},pending:true};await a.els['save-history'].listeners.click();assert.equal(a.calls.at(-1).expectedContentId,contentId);assert.match(a.els.status.textContent,/GAS同期中/);
  assert.ok(a.calls.slice(1).every(c=>c.action==='history_update'));
  const unchanged=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},

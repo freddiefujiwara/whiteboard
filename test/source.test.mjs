@@ -1101,10 +1101,15 @@ test('history edit SSE and missed-notification polling refresh immediately while
  await app.poll();await waitUntil(()=>texts(env)[0]==='updated again');assert.equal(app.getState().rev,'3');
  let release;blocked=new Promise(r=>release=r);
  const inflight=app.syncArchive();await waitUntil(()=>entered);
- cursor=13;await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor})});
+ cursor=13;await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor,entry,pending:true})});
  release();blocked=null;await inflight;
  assert.ok(env.timers.some(t=>t[1]===0));await env.timers.findLast(t=>t[1]===0)[0]();
  assert.equal(texts(env)[0],'updated again');
+ entry={id,rev:'1',board:old};cursor=14;
+ await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor,error:'history conflict'})});
+ await waitUntil(()=>texts(env)[0]==='original');
+ assert.equal(env.historyUrl,'/whiteboard/'+id);
+ await env.es.onmessage({data:JSON.stringify({action:'history_updated',id:liveId,cursor:15,error:'history conflict'})});
 });
 
 test('initial read establishes the archive notification baseline without replaying older edits',async()=>{
@@ -1113,4 +1118,11 @@ test('initial read establishes the archive notification baseline without replayi
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);requests.push(j);return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'live'),historyCursor:8})};};
  const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live');
  await app.poll();assert.equal(requests.filter(j=>j.action==='read_view').at(-1).historyAfter,8);
+});
+
+test('archive writes still fail clearly when GAS is unavailable',async()=>{
+ const {installArchive}=await import('../viewer-archive.mjs');
+ const app={io:{fetch:async()=>({ok:false}),AbortSignal,window:{BOARD_ENDPOINT:'https://example.invalid/gas'}},view:{realtime:{viewToken:'vt'}},address:{}};
+ installArchive(app);
+ await assert.rejects(app.historyRequest('history_put',{}),/history unavailable/);
 });
