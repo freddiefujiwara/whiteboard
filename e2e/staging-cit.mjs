@@ -86,6 +86,15 @@ const boardV1 = dummyBoard('CIT staging board', `staging only / run ${runId} / r
 const boardV2 = dummyBoard('CIT staging board updated', `staging only / run ${runId} / revision 2`);
 const titleOf = board => board.objects.find(o => o.id === 'title')?.text;
 
+// Never write a response, request, exception, or credential to the CI log.
+// Report only a known rejection label and which synthetic fixture step failed.
+const safeApiErrors = new Set(['busy', 'forbidden', 'invalid request', 'invalid revision']);
+function assertStageOk(result, operation, step) {
+  if (result?.ok === true) return;
+  const reason = safeApiErrors.has(result?.error) ? result.error : 'unclassified response';
+  assert.fail(`${operation} failed at ${step}: ${reason}`);
+}
+
 // Authenticate against the staging GAS only. The returned realtime endpoint
 // is treated as production and must never be contacted by this CIT.
 const session = await api({action: 'magic', token: magicToken});
@@ -105,9 +114,9 @@ console.log('ok - staging rejects anonymous, magic-link and viewing sessions for
 const original = await api({action: 'read', token: magicToken});
 assert.equal(original.ok, true, 'staging board read must succeed');
 
-async function saveAndArchive(board) {
+async function saveAndArchive(board, step) {
   const saved = await api({key: magicToken, board});
-  assert.equal(saved.ok, true, 'staging board save must succeed');
+  assertStageOk(saved, 'staging board save', step);
   assert.match(saved.rev, /^\d+$/, 'save must return a numeric revision');
   const read = await api({action: 'read', token: magicToken});
   assert.equal(read.ok, true);
@@ -117,7 +126,7 @@ async function saveAndArchive(board) {
   const archived = await api({
     action: 'history_put', token: session.viewToken, rev: saved.rev, board,
   });
-  assert.equal(archived.ok, true, 'history_put must succeed');
+  assertStageOk(archived, 'history_put', step);
   assert.equal(archived.entry?.id, await historyId(board),
     'history_put must archive under the board hash id');
   return saved.rev;
@@ -149,7 +158,7 @@ if (process.env.EXPECTED_STAGING_BUILD) {
 const browser = await chromium.launch();
 const unexpected = [];
 try {
-  const rev1 = await saveAndArchive(boardV1);
+  const rev1 = await saveAndArchive(boardV1, 'first A');
   console.log(`ok - dummy board saved to staging GAS (rev ${rev1}) and read back`);
 
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
@@ -187,7 +196,7 @@ try {
   assert.equal(await page.title(), 'ホワイトボード');
   console.log('ok - saved dummy board is shown on staging via the real API');
 
-  const rev2 = await saveAndArchive(boardV2);
+  const rev2 = await saveAndArchive(boardV2, 'B');
   assert.ok(Number(rev2) > Number(rev1), 'new save must advance the revision');
   await openBoard(boardV2);
   console.log(`ok - new staging revision (rev ${rev2}) is shown`);
@@ -198,7 +207,7 @@ try {
     titleOf(boardV2), {timeout: 30000});
   console.log('ok - reload reproduces the same staging board');
 
-  const rev3 = await saveAndArchive(boardV1);
+  const rev3 = await saveAndArchive(boardV1, 'repeat A');
   assert.ok(Number(rev3) > Number(rev2), 're-save must advance the revision');
   await openBoard(boardV1);
   console.log(`ok - re-saved board (rev ${rev3}) is shown again`);
