@@ -29,7 +29,7 @@ test('auth, validation, direct publish, logout and no duplicate submit',async()=
 test('magic session, fallback and superseded',async()=>{
  const states={};const {e,els,calls,cap}=env({hash:'#magic=dummy',setThrow:true,reply:b=>b.action==='magic'?{ok:true,viewToken:'dummy',endpoint:'https://example.invalid/live'}:b.action==='publish_view'?states.result??Promise.reject(Error('network')):{ok:true,queued:true}});
  createPostApp(e);await flush();assert.ok(cap.replaced);
- els.json.value=JSON.stringify(board);els['preview-button'].listeners.click();await els['post-button'].listeners.click();assert.match(els.status.textContent,/GASに保存/);
+ els.json.value=JSON.stringify(board);els.json.listeners.input();await els['post-button'].listeners.click();assert.match(els.status.textContent,/GASに保存/);
  assert.equal(calls[1].postId,calls[2].postId);
  states.result={ok:true,superseded:true};await els['post-button'].listeners.click();assert.match(els.status.textContent,/新しい投稿/);
 });

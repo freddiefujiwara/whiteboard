@@ -78,7 +78,7 @@ export function createPostApp(env){
   catch(e){board=null;preview.replaceChildren();status.textContent='JSONエラー：'+e.message;}
   refresh();
  };
- input.addEventListener('input',validate);get('preview-button').addEventListener('click',validate);
+ input.addEventListener('input',validate);
  button.addEventListener('click',async()=>{
   if(!session||!board||inFlight)return;
   const normalized=JSON.stringify(board);
