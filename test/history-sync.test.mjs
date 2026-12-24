@@ -1,0 +1,32 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {historyId,historyBoardJson,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl,isHistoryId} from '../history-sync.mjs';
+import {makeEntry,pruneEntries} from '../history.mjs';
+const board=(label,orientation)=>({schema:1,demo:true,...(orientation?{orientation}:{}),objects:[{type:'text',id:'t',x:1,y:2,w:3,h:4,text:label}]});
+const entry=(label,rev)=>makeEntry(board(label),rev,100);
+function local(items){let entries=items;return {list:async()=>entries,merge:async e=>{entries=pruneEntries([...entries.filter(x=>x.hash!==e.hash),e]);}};}
+function service(){const records=new Map(),calls=[];let fail='';const request=async(action,p)=>{calls.push({action,p});if(action===fail)return {ok:false};if(action==='history_list')return {ok:true,entries:[...records.values()].map(({id,rev})=>({id,rev}))};if(action==='history_put'){const id=await historyId(p.board),existing=records.get(id);const rev=existing&&Number(existing.rev)<Number(p.rev)?existing.rev:p.rev;records.set(id,{id,rev,board:p.board});return {ok:true,entry:{id,rev}};}const e=records.get(p.id);return e?{ok:true,entry:{...e}}:{ok:false};};return {request,records,calls,fail:x=>{fail=x;}};}
+test('ID is stable SHA-256 matching validated shape and respects orientation & embedded image',async()=>{
+ const a=board('a','portrait');const json=historyBoardJson(a),o=JSON.parse(json);assert.equal(o.objects[0].color,'#214267');assert.equal(await historyId(a),createHash('sha256').update(json).digest('hex'));assert.equal(await historyId(a,globalThis.crypto),createHash('sha256').update(json).digest('hex'));assert.notEqual(await historyId(a),await historyId(board('a','landscape')));const im={schema:1,demo:true,objects:[{id:'i',type:'image',x:0,y:0,w:3,h:4,src:'data:image/png;base64,AAAA'}]};assert.equal(JSON.parse(historyBoardJson(im)).objects[0].src,im.objects[0].src);assert.equal(JSON.parse(historyBoardJson(im)).objects[0].text,'');
+});
+test('two devices merge old and new history, no repeated uploads, local order converges',async()=>{
+ const s=service(),a=local([entry('A',2),entry('B',3)]),b=local([entry('C',4),entry('A',1),entry('A',1)]);
+ await syncHistoryRound(a,s.request);await syncHistoryRound(b,s.request);await syncHistoryRound(a,s.request);
+ assert.deepEqual((await a.list()).map(e=>e.title),['C','B','A']);assert.deepEqual((await b.list()).map(e=>e.title),['C','B','A']);assert.equal((await a.list()).at(-1).rev,'1');
+ const count=s.calls.filter(c=>c.action==='history_put'||c.action==='history_get').length;await syncHistoryRound(a,s.request);assert.equal(s.calls.filter(c=>c.action==='history_put'||c.action==='history_get').length,count);
+ assert.equal((await findLocalHistory(a,await historyId(board('B')))).title,'B');assert.equal(await findLocalHistory(a,'0'.repeat(64)),null);
+ const tie=local([entry('D',7),entry('E',7)]);await syncHistoryRound(tie,s.request);assert.equal((await tie.list()).filter(e=>e.rev==='7').length,2);
+});
+test('failed network/invalid reply does not remove local history',async()=>{
+ const a=local([entry('A',1)]),s=service();s.fail('history_list');await assert.rejects(syncHistoryRound(a,s.request),/history unavailable/);assert.equal((await a.list()).length,1);
+ s.fail('history_put');await assert.rejects(syncHistoryRound(a,s.request),/history write failed/);
+ await assert.rejects(syncHistoryRound(a,async(action)=>action==='history_list'?{ok:true,entries:[]}:{ok:true,entry:{id:'bad'}}),/history write failed/);
+ await assert.rejects(syncHistoryRound(local([]),async()=>({ok:true,entries:[{id:'bad',rev:'2'}]})),/invalid history ID/);
+ const id=await historyId(board('A'));for(const response of [{ok:false},{ok:true,entry:{id:'bad'}},{ok:true,entry:{id,rev:'1',board:board('tampered')}}])await assert.rejects(syncHistoryRound(local([]),async(action)=>action==='history_list'?{ok:true,entries:[{id,rev:'1'}]}:response),/history read failed/);
+ await assert.rejects(syncHistoryRound(a,async()=>({ok:true})),/history unavailable/);
+});
+test('individual URLs are credential-free and handle production/staging and GitHub Pages query redirect',()=>{
+ const id='a'.repeat(64),base='https://example.invalid';const loc=(pathname,search='')=>({pathname,search,href:base+pathname+search+'#magic=secret'});
+ assert.equal(boardRoute(loc('/whiteboard/')).id,null);assert.equal(boardRoute(loc('/whiteboard/'+id)).id,id);assert.equal(boardRoute(loc('/whiteboard/','?id='+id)).id,id);assert.equal(boardRoute(loc('/whiteboard/staging/'+id)).id,id);assert.equal(individualBoardUrl(loc('/whiteboard/staging/','?v=1'),id),base+'/whiteboard/staging/'+id);assert.equal(individualBoardUrl(loc('/whiteboard/'),id),base+'/whiteboard/'+id);assert.equal(isHistoryId(1),false);assert.throws(()=>individualBoardUrl(loc('/whiteboard/'),'bad'),/invalid history ID/);
+});

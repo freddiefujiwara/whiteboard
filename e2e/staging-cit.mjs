@@ -10,6 +10,7 @@
 //   exactly the same text. No clock, randomness or real token is used.
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
+import {historyId} from '../history-sync.mjs';
 
 const stagingUrl = new URL(
   process.env.STAGING_URL || 'https://freddiefujiwara.com/whiteboard/staging/');
@@ -44,6 +45,7 @@ function saveSyntheticBoard(board) {
   return store.rev;
 }
 
+const archives=new Map();
 const actions = [];
 const unexpected = [];
 const rev1 = saveSyntheticBoard(boardV1);
@@ -68,7 +70,7 @@ try {
       // The sign-in script tag is in the page, but CIT never loads it.
       return route.fulfill({contentType: 'text/javascript', body: ''});
     }
-    if (url.hostname === 'script.google.com' && request.method() === 'POST') {
+    if (['script.google.com','example.invalid'].includes(url.hostname) && request.method() === 'POST') {
       const body = JSON.parse(request.postData() || '{}');
       actions.push(body.action);
       let json;
@@ -77,8 +79,14 @@ try {
         json = {ok: true, endpoint: 'https://example.invalid/realtime',
           viewToken: 'synthetic-view'};
       } else if (body.action === 'read_view') {
-        assert.equal(body.token, 'synthetic-view');
+        assert.equal(url.hostname,'example.invalid');assert.equal(body.token, 'synthetic-view');
         json = {ok: true, rev: store.rev, board: store.board};
+      } else if(body.action==='history_list'){
+        assert.equal(url.hostname,'script.google.com');json={ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev}))};
+      } else if(body.action==='history_put'){
+        assert.equal(url.hostname,'script.google.com');const id=await historyId(body.board);archives.set(id,{id,rev:body.rev,board:body.board});json={ok:true,entry:{id,rev:body.rev}};
+      } else if(body.action==='history_get'){
+        assert.equal(url.hostname,'script.google.com');const entry=archives.get(body.id);json=entry?{ok:true,entry}:{ok:false};
       } else if (body.action === 'render_timing') {
         json = {ok: true};
       } else {

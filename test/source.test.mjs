@@ -31,7 +31,7 @@ function makeEnv(opts={}){
   document,
   window:{BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/exec',GOOGLE_CLIENT_ID:opts.clientId??'cid',navigator:opts.navigator,
    listeners:{},addEventListener(e,f){this.listeners[e]=f;}},
-  location:{hash:opts.hash||'',href:opts.href||'https://example.invalid/whiteboard/',pathname:'/whiteboard/',search:opts.search||'',
+  location:{hash:opts.hash||'',href:opts.href||'https://example.invalid/whiteboard/',pathname:opts.pathname||'/whiteboard/',search:opts.search||'',
    reloads:0,reload(){this.reloads++;},replaced:null,replace(u){this.replaced=u;}},
   localStorage:{getItem:k=>{if(opts.storageThrow)throw Error();return storage.get(k)??null;},
    setItem:(k,v)=>{if(opts.setThrow)throw Error();storage.set(k,v);},
@@ -58,7 +58,7 @@ function makeEnv(opts={}){
   FabricImage:class{constructor(im,o){this.im=im;Object.assign(this,o);}},
   PptxGenJS:class{},
   saveBoardAsPptx:opts.save||(async()=>{}),
-  google:opts.google,indexedDB:opts.indexedDB,
+  google:opts.google,indexedDB:opts.indexedDB,crypto:opts.crypto,navigator:opts.navigator,
  };
  env.els=els;env.timers=timers;env.intervals=intervals;env.storage=storage;env.fetches=fetches;env.docListeners=docListeners;
  return env;
@@ -196,7 +196,7 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
  assert.equal(env.els.status.textContent,'接続中');
  assert.equal(app.getState().rev,'5');
  const [url,options,body]=env.fetches.at(-1);
- assert.equal(url,'https://example.invalid/exec');
+ assert.equal(String(url),'https://example.invalid/wb/');
  assert.equal(options.method,'POST');
  assert.deepEqual(body,{action:'read_view',token:'vt',after:'5'});
  env.es.onerror();
@@ -211,7 +211,7 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
 });
 test('poll rejects non-http endpoint and timing fetch failure is swallowed',async()=>{
  const key='b'.repeat(40);
- const env=makeEnv({hash:'#measure='+key,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const env=makeEnv({hash:'#measure='+key,storage:{'wb-session':JSON.stringify({endpoint:'ftp://example.invalid/wb/',viewToken:'vt'})}});
  env.window.BOARD_ENDPOINT='ftp://example.invalid/exec';
  env.fetch=async()=>{throw Error('down');};
  const app=createApp(env);await flush();
@@ -668,10 +668,10 @@ test('history navigation keeps the displayed cursor through an SSE acknowledgeme
   const j=JSON.parse(o.body);
   if(j.action==='write_view'){writes.push(j.board);return new Promise(resolve=>complete=resolve);}
   if(j.action==='render_timing')return {ok:true};
-  return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};
+  return {ok:true,json:async()=>({ok:true,rev:'3',board:boards[2]})};
  };
  const app=createApp(env);await flush();await flush();
- assert.equal(texts(env)[0],'C','stale startup response cannot displace newest stored revision');
+ assert.equal(texts(env)[0],'C','direct live board matches latest stored history');
  await app.navigateHistory(1);assert.equal(texts(env)[0],'B');
  await env.es.onmessage({data:JSON.stringify({rev:'4',board:boards[1]})});
  assert.equal(texts(env)[0],'B');assert.equal(env.els.status.textContent,'履歴表示中');
@@ -685,4 +685,50 @@ test('history navigation keeps the displayed cursor through an SSE acknowledgeme
  assert.equal(data.size,3);assert.equal(texts(env)[0],'A');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'B');
  complete({ok:true,json:async()=>({ok:true,rev:'6'})});await flush();
+});
+
+
+function testHistoryDB(entries=[]){
+ const data=new Map(entries.map(e=>[e.hash,e]));
+ const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
+ const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request();}};
+ const db={transaction:()=>({objectStore:()=>store})};
+ return {data,idb:{open:()=>{const r={result:db};queueMicrotask(()=>r.onsuccess());return r;}}};
+}
+async function waitUntil(predicate){const deadline=Date.now()+5000;while(Date.now()<deadline){if(predicate())return;await new Promise(r=>setTimeout(r,5));}assert.ok(predicate());}
+test('background archive sync, direct realtime transport and credential-free copy',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const a=tb(1,'archive A'),b=tb(2,'live B');const aid=await historyId(a),bid=await historyId(b);
+ const {idb,data}=testHistoryDB([makeEntry(a,1,1)]);let copied='',copyFails=false,authHistory=true,pendingResolve;
+ const remote=new Map([[aid,{id:aid,rev:'1',board:a}]]);const urls=[];
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,navigator:{clipboard:{writeText:async u=>{if(copyFails)throw Error();copied=u;}}},storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{const req=JSON.parse(o.body);urls.push([String(url),req.action]);
+  if(req.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'2',board:b})};
+  if(req.action==='render_timing')return {ok:true};
+  if(req.action==='history_list')return authHistory?{ok:true,json:async()=>({ok:true,entries:[...remote.values()].map(({id,rev})=>({id,rev}))})}:{ok:false};
+  if(req.action==='history_put'){const id=await historyId(req.board);remote.set(id,{id,rev:req.rev,board:req.board});return {ok:true,json:async()=>({ok:true,entry:{id,rev:req.rev}})};}
+  if(req.action==='history_get')return {ok:true,json:async()=>({ok:true,entry:remote.get(req.id)})};
+  throw Error('unexpected '+req.action);};
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live B');
+ await env.els['copy-board-url'].listeners.click();assert.equal(copied,'');
+ const timer=env.timers.find(t=>t[1]===1000);assert.ok(timer);await timer[0]();
+ await waitUntil(()=>!env.els['copy-board-url'].disabled);await env.els['copy-board-url'].listeners.click();assert.equal(copied,'https://example.invalid/whiteboard/'+bid);
+ assert.ok(urls.some(([u,a])=>u==='https://example.invalid/wb/'&&a==='read_view'));assert.ok(urls.some(([u,a])=>u==='https://example.invalid/exec'&&a==='history_put'));
+ assert.equal(env.els['copy-board-url'].hidden,false);assert.equal(data.size,2);assert.equal(remote.size,2);
+ copyFails=true;await env.els['copy-board-url'].listeners.click();assert.equal(env.els.status.textContent,'URLコピー失敗');
+ authHistory=false;await app.syncArchive();assert.ok(env.timers.some(t=>t[1]===15000));
+ env.document.hidden=true;await app.syncArchive();env.document.hidden=false;
+ env.els['live-board'].listeners.click();assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');
+});
+test('individual URL renders locally or fetches one authenticated snapshot and never publishes live board',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');const a=tb(4,'snapshot'),id=await historyId(a);
+ for(const mode of ['local','remote','none','missing','bad-id','tampered']){
+  const local=mode==='local'?testHistoryDB([{...makeEntry(a,4,1),remoteId:id}]):testHistoryDB();
+  const env=makeEnv({indexedDB:mode==='none'?undefined:local.idb,crypto:globalThis.crypto,search:'?id='+id,historyThrow:mode==='missing',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});const actions=[];
+  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);return {ok:true,json:async()=>mode==='missing'?{ok:false}:mode==='bad-id'?{ok:true,entry:{id:'x'}}:mode==='tampered'?{ok:true,entry:{id,rev:'4',board:tb(5,'bad')}}:{ok:true,entry:{id,rev:'4',board:a}}};};
+  createApp(env);await waitUntil(()=>['個別の図','図を取得できません'].includes(env.els.status.textContent));
+  assert.equal(env.els['history-prev'].hidden,true);assert.equal(env.els['live-board'].hidden,false);assert.equal(env.es,undefined);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
+  if(['missing','bad-id','tampered'].includes(mode))assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
+  assert.deepEqual(actions,mode==='local'?[]:['history_get']);
+ }
 });

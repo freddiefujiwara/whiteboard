@@ -16,6 +16,7 @@ test('build writes bundle config and versioned html',async()=>{
  assert.match(config,/DUMMY/);assert.match(config,/dummy-client/);
  assert.doesNotMatch(await readFile(join(out,'index.html'),'utf8'),/__WHITEBOARD_BUILD__/);
  assert.ok((await readFile(join(out,'app.js'))).length>1000);
+ assert.match(await readFile(join(out,'404.html'),'utf8'),/location.replace/);
 });
 test('build rejects non Apps Script endpoint',async()=>{
  await assert.rejects(build({OUT_DIR:await outDir(),BOARD_ENDPOINT:'https://example.com/exec'}),/expected an Apps Script/);
