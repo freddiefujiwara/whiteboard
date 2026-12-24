@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {historyId} from '../history-sync.mjs';
+import {createBusyRetry} from './staging-mutation.mjs';
 
 const stagingUrl = new URL(
   process.env.STAGING_URL || 'https://freddiefujiwara.com/whiteboard/staging/');
@@ -45,28 +46,36 @@ if (process.env.PROD_BOARD_ENDPOINT) {
     'staging GAS endpoint must differ from the production endpoint');
 }
 
-// All API calls go to the staging GAS endpoint only. GAS occasionally drops
-// a chunked response, so retry a few times; every call here is either a read
-// or an idempotent dummy-board write.
+// Reads may retry transport failures. A write with an unknown response is
+// never replayed: the request may already have advanced the live revision.
+async function apiOnce(body) {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (res.status !== 200) throw Error('staging GAS must return 200');
+  return res.json();
+}
 async function api(body) {
-  let lastError;
   for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {'Content-Type': 'text/plain;charset=UTF-8'},
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30000),
-      });
-      const json = await res.json();
-      assert.equal(res.status, 200, 'staging GAS must return 200');
-      return json;
-    } catch (error) {
-      lastError = error;
+    try { return await apiOnce(body); }
+    catch {
+      if (attempt === 3) throw Error('staging GAS read failed');
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
   }
-  throw lastError;
+}
+async function writeOnce(body, operation, step) {
+  try { return await apiOnce(body); }
+  catch { throw Error(`${operation} failed at ${step}: request outcome unknown; not retried`); }
+}
+const oneBusyRetry = createBusyRetry({onBusy(operation, step) {
+  console.log(`retry - ${operation} at ${step}: busy; retrying once`);
+}});
+function writeFixture(body, operation, step) {
+  return oneBusyRetry(value => writeOnce(value, operation, step), body, operation, step);
 }
 
 const text = (id, x, y, w, h, value, color = '#111111') =>
@@ -115,7 +124,7 @@ const original = await api({action: 'read', token: magicToken});
 assert.equal(original.ok, true, 'staging board read must succeed');
 
 async function saveAndArchive(board, step) {
-  const saved = await api({key: magicToken, board});
+  const saved = await writeFixture({key: magicToken, board}, 'staging board save', step);
   assertStageOk(saved, 'staging board save', step);
   assert.match(saved.rev, /^\d+$/, 'save must return a numeric revision');
   const read = await api({action: 'read', token: magicToken});
@@ -123,9 +132,9 @@ async function saveAndArchive(board, step) {
   assert.equal(read.rev, saved.rev, 'read must return the saved revision');
   assert.equal(titleOf(read.board), titleOf(board),
     'read must return the saved board');
-  const archived = await api({
+  const archived = await writeFixture({
     action: 'history_put', token: session.viewToken, rev: saved.rev, board,
-  });
+  }, 'history_put', step);
   assertStageOk(archived, 'history_put', step);
   assert.equal(archived.entry?.id, await historyId(board),
     'history_put must archive under the board hash id');
@@ -229,8 +238,8 @@ try {
   await browser.close();
   // Restore the staging board that was there before the CIT.
   if (original.board) {
-    const restored = await api({key: magicToken, board: original.board});
-    assert.equal(restored.ok, true, 'staging board restore must succeed');
+    const restored = await writeOnce({key: magicToken, board: original.board}, 'staging board restore', 'cleanup');
+    assertStageOk(restored, 'staging board restore', 'cleanup');
     console.log('ok - original staging board restored');
   }
 }
