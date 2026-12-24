@@ -2,6 +2,18 @@ import {hashBoard} from './history.mjs';
 import {boardRoute,individualBoardUrl} from './history-sync.mjs';
 
 export const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
+// A displayed figure is a history view whenever it is not the live board
+// (including while no live board is known yet).
+export const detachedFrom=(board,liveBoard)=>!sameBoard(board,liveBoard);
+
+// Banner texts. The viewer decides them only from its state, in one place.
+export const STATUS={
+ history:'履歴表示中',live:'接続中',loading:'取得中',waiting:'接続待ち',
+ fallback:'GAS予備表示中',reconnecting:'再接続中',
+ snapshotLoading:'履歴取得中',snapshot:'個別の図',unavailable:'図を取得できません',
+};
+export const viewStatus=historyMode=>historyMode?STATUS.history:STATUS.live;
+export const connectionStatus=(historyMode,rev)=>historyMode?STATUS.history:rev?STATUS.live:STATUS.loading;
 
 export function historyTimeline(stored,liveBoard,currentBoard,rev){
  const rest=stored.filter(entry=>!sameBoard(entry.board,liveBoard));
