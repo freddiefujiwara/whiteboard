@@ -395,6 +395,25 @@ try {
     await c6.close();
   });
 
+  await check('スマホの履歴ボタンは大きく、PPTから離れ、連打で拡大しないCSSを持つ', async () => {
+    const original=page.viewportSize();
+    try{
+      for(const width of [320,390]){
+        await page.setViewportSize({width,height:844});
+        const controls=await page.evaluate(()=>{
+          const bounds=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,height:r.height,touch:getComputedStyle(e).touchAction};};
+          return {ppt:bounds('pptx-save'),prev:bounds('history-prev'),next:bounds('history-next'),viewport:innerWidth,boardTouch:getComputedStyle(document.getElementById('stage')).touchAction};
+        });
+        assert.ok(controls.ppt.right<controls.prev.left-20,'PPT is separated from history controls');
+        assert.ok(controls.prev.width>=44&&controls.next.width>=44);
+        assert.ok(controls.prev.height>=34&&controls.next.height>=34);
+        assert.equal(controls.prev.touch,'manipulation');assert.equal(controls.next.touch,'manipulation');
+        assert.equal(controls.boardTouch,'auto','do not disable board pinch zoom');
+        assert.ok(controls.next.right<=controls.viewport,'last history control stays inside viewport');
+      }
+    } finally {await page.setViewportSize(original);}
+  });
+
   await check('リロード時に古い配信で表示を戻さず、左右矢印で1版ずつ移動する', async () => {
     // Reproduce the phone recording: latest SSE, old fallback after reload,
     // then history navigation while an older board is echoed back.
