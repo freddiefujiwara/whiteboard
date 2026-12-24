@@ -15,7 +15,7 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const liveButton=document.getElementById('live-board'),prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
+const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link');editLink.href=new URL(route.base+'post/',location.href).href;const liveButton=document.getElementById('live-board'),prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
 const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
 // A Pages 404 redirect serves the app at its base, then restore the clean URL.
 if(route.id&&new URLSearchParams(location.search).has('id')){
@@ -44,9 +44,13 @@ function setBoardUrl(id,push){
 }
 // Every figure gets its own /whiteboard/<sha256> URL in the address bar.
 // The hash (which may carry a magic link) is dropped so the URL is shareable.
+function setCurrentId(id){
+ currentId=id;
+ editLink.href=new URL(route.base+'post/'+(id??''),location.href).href;
+}
 function updateLink(board){
- currentId=null;
- if(historyEnabled)historyId(board,env.crypto).then(id=>{if(currentBoard===board){currentId=id;if(!urlPushPending)setBoardUrl(id,false);}}).catch(()=>{});
+ setCurrentId(null);
+ if(historyEnabled)historyId(board,env.crypto).then(id=>{if(currentBoard===board){setCurrentId(id);if(!urlPushPending)setBoardUrl(id,false);}}).catch(()=>{});
 }
 async function historyRequest(action,params){
  const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action,token:realtime.viewToken,...params})});
@@ -233,7 +237,7 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;editLink.hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
 }
 const shared=createSharedSession(env,next=>{
  if(isLoggedIn(next)&&!linked){
@@ -341,7 +345,7 @@ function navigateHistory(delta){
   urlPushPending=true;
   await draw(entriesCache[target].board);
   historyMode=target!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';
-  if(historyEnabled){currentId=await historyId(entriesCache[target].board,env.crypto);setBoardUrl(currentId,true);}
+  if(historyEnabled){setCurrentId(await historyId(entriesCache[target].board,env.crypto));setBoardUrl(currentId,true);}
   urlPushPending=false;
   await refreshArrows();
  };
@@ -355,17 +359,17 @@ async function onPopState(){
  if(id&&id===currentId)return;
  await historyWrites;await refreshArrows();
  if(!id){
-  if(entriesCache.length){await draw(entriesCache[0].board);if(historyEnabled)currentId=await historyId(entriesCache[0].board,env.crypto);historyMode=!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();}
+  if(entriesCache.length){await draw(entriesCache[0].board);if(historyEnabled)setCurrentId(await historyId(entriesCache[0].board,env.crypto));historyMode=!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();}
   return;
  }
  if(historyEnabled){
   for(let i=0;i<entriesCache.length;i++){
    if(await historyId(entriesCache[i].board,env.crypto)===id){
-    await draw(entriesCache[i].board);currentId=id;historyMode=i!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();return;
+    await draw(entriesCache[i].board);setCurrentId(id);historyMode=i!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();return;
    }
   }
  }
- try{await fetchSnapshot(id);currentId=id;historyMode=true;status.textContent='履歴表示中';}
+ try{await fetchSnapshot(id);setCurrentId(id);historyMode=true;status.textContent='履歴表示中';}
  catch{status.textContent='図を取得できません';if(currentId)setBoardUrl(currentId,false);}
  await refreshArrows();
 }
