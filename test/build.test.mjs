@@ -19,6 +19,8 @@ test('build writes bundle config and versioned html',async()=>{
  assert.match(await readFile(join(out,'404.html'),'utf8'),/location.replace/);
  assert.match(await readFile(join(out,'post/index.html'),'utf8'),/Board JSON v1/);
  assert.ok((await readFile(join(out,'post/app.js'))).length>1000);
+ assert.match(await readFile(join(out,'magic/index.html'),'utf8'),/マジックリンク管理/);
+ assert.ok((await readFile(join(out,'magic/app.js'))).length>1000);
 });
 test('build rejects non Apps Script endpoint',async()=>{
  await assert.rejects(build({OUT_DIR:await outDir(),BOARD_ENDPOINT:'https://example.com/exec'}),/expected an Apps Script/);
