@@ -1,6 +1,6 @@
 import {boardDimensions} from './board-size.mjs';
 import {validatePost,request,publish} from './post-transport.mjs';
-import {createSharedSession,isLoggedIn,watchBuildVersion} from './session.mjs';
+import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 import {createHistoryStore} from './history.mjs';
 import {findLocalHistory,historyId,isHistoryId} from './history-sync.mjs';
 export function renderPreview(doc,holder,board){
@@ -21,18 +21,12 @@ export function renderPreview(doc,holder,board){
  holder.replaceChildren(svg);
 }
 export function createPostApp(env){
- const {document:d,window:w,location,history,localStorage,fetch,AbortSignal,crypto,setTimeout}=env;
+ const {document:d,window:w,location,history,fetch,AbortSignal,crypto,setTimeout}=env;
  const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout');
  let session=null,board=null,inFlight=false,attempt=null,editLoaded=false;
  const editId=(()=>{const fromPath=location.pathname.match(/\/post\/([a-f0-9]{64})\/?$/)?.[1];const fromQuery=new URLSearchParams(location.search??'').get('id');return isHistoryId(fromPath)?fromPath:isHistoryId(fromQuery)?fromQuery:null;})();
  const gateway=w.BOARD_ENDPOINT;
  const refresh=()=>{button.disabled=!session||!board||inFlight;input.disabled=inFlight;};
- const setSession=s=>{
-  if(!isLoggedIn(s)||!/^https?:\/\//.test(s.endpoint))throw Error('認証に失敗しました');
-  session=s;
-  login.hidden=true;logout.hidden=false;status.textContent='ログイン済み';refresh();
-  if(editId&&!editLoaded)loadEdit();
- };
  // /post/<board hash>: put the displayed figure's JSON into the editor.
  // Local history first (the live board is saved there), then GAS history.
  const loadEdit=async()=>{
@@ -56,17 +50,22 @@ export function createPostApp(env){
    if(board)status.textContent='編集中：保存すると新しい図になります';
   }catch{status.textContent='図を取得できません';}
  };
- const shared=createSharedSession(env,next=>{
-  if(isLoggedIn(next)&&next!==session){try{setSession(next);}catch{}}
-  else if(!isLoggedIn(next)&&session){session=null;logout.hidden=true;status.textContent='ログアウトしました';startLogin();refresh();}
+ const shared=createScreenSession(env,{
+  show(next,reason){
+   if(reason==='logout'){location.reload();return;}
+   if(isLoggedIn(next)&&/^https?:\/\//.test(next.endpoint)){
+    session=next;login.hidden=true;logout.hidden=false;status.textContent='ログイン済み';refresh();
+    if(editId&&!editLoaded)loadEdit();
+   }else if(!isLoggedIn(next)||!session){
+    const wasLoggedIn=Boolean(session);
+    session=null;logout.hidden=true;startLogin();refresh();
+    if(wasLoggedIn)status.textContent='ログアウトしました';
+   }
+  },
+  onPending:()=>{status.textContent='認証確認中';},
+  onFailure:()=>{status.textContent='ログイン失敗';},
  });
- const authenticate=async body=>{
-  try{
-   const s=body.action==='magic'?await shared.loginMagic(body.token):await shared.loginGoogle(body.credential);
-   setSession(s);
-   if(body.action==='magic'){const u=new URL(location.href);u.hash='';history.replaceState(null,'',u.pathname+u.search);}
-  }catch{status.textContent='ログイン失敗';startLogin();}
- };
+ const authenticate=body=>shared.authenticate({credential:body.credential,token:body.token});
  const startLogin=()=>{
   if(!gateway||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';return;}
   login.hidden=false;
@@ -98,16 +97,8 @@ export function createPostApp(env){
   }catch(e){status.textContent='投稿結果を確認できません：'+e.message+'。同じ内容で再試行できます。';}
   finally{inFlight=false;refresh();}
  });
- logout.addEventListener('click',()=>{shared.logout();location.reload();});
- refresh();
- const magic=new URLSearchParams(location.hash.slice(1)).get('magic');
- if(magic&&gateway)authenticate({action:'magic',token:magic});
- else{
-  const saved=shared.restore();
-  if(isLoggedIn(saved)){try{setSession(saved);}catch{startLogin();}}
-  else if(saved?.credential&&gateway)authenticate({action:'auth',credential:saved.credential});
-  else startLogin();
- }
+ logout.addEventListener('click',()=>shared.logout());
+ refresh();shared.start();
  return {validate,authenticate,refresh,loadEdit};
 }
 /* c8 ignore start -- browser bootstrap */
