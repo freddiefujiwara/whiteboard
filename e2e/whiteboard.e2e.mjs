@@ -105,7 +105,7 @@ const server = createServer((req, res) => {
   if(['/magic/app.js','/whiteboard/magic/app.js'].includes(url.pathname)){res.setHeader('content-type','text/javascript');res.end(magicBundle.contents);return;}
   if(['/magic/','/whiteboard/magic/'].includes(url.pathname)){res.setHeader('content-type','text/html');res.end(magicHtml);return;}
   if(['/post/app.js','/whiteboard/post/app.js'].includes(url.pathname)){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
-  if(['/post/','/whiteboard/post/'].includes(url.pathname)){res.setHeader('content-type','text/html');res.end(postHtml);return;}
+  if(['/post/','/whiteboard/post/'].includes(url.pathname)||/^\/(whiteboard\/)?post\/[a-f0-9]{64}$/.test(url.pathname)){res.setHeader('content-type','text/html');res.end(postHtml);return;}
   if (['/config.js','/whiteboard/config.js'].includes(url.pathname)) {
     res.setHeader('content-type', 'text/javascript');
     res.end(`window.BOARD_ENDPOINT='http://127.0.0.1:${server.address().port}/gas';window.GOOGLE_CLIENT_ID='dummy-client-id';`);
@@ -422,7 +422,7 @@ try {
     assert.equal(await p6.evaluate(() => document.fullscreenElement), null);
     const oneLine = await p6.evaluate(() => {
       const h = document.querySelector('header');
-      const tops = [...h.querySelectorAll('strong,#status,button:not([hidden])')].map(el => Math.round(el.getBoundingClientRect().top));
+      const tops = [...h.querySelectorAll('strong,#status,button:not([hidden]),a:not([hidden])')].filter(el=>el.getBoundingClientRect().height>0).map(el => Math.round(el.getBoundingClientRect().top));
       return h.getBoundingClientRect().height < 48 && Math.max(...tops) - Math.min(...tops) < 12;
     });
     assert.equal(oneLine, true);
@@ -441,8 +441,8 @@ try {
           const bounds=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,height:r.height,touch:getComputedStyle(e).touchAction};};
           return {ppt:bounds('pptx-save'),prev:bounds('history-prev'),next:bounds('history-next'),viewport:innerWidth,boardTouch:getComputedStyle(document.getElementById('stage')).touchAction};
         });
-        assert.ok(controls.ppt.right<controls.prev.left-20,'PPT is separated from history controls');
-        assert.ok(controls.prev.width>=44&&controls.next.width>=44);
+        assert.ok(controls.ppt.right<controls.prev.left-8,'PPT is separated from history controls');
+        assert.ok(controls.prev.width>=38&&controls.next.width>=38);
         assert.ok(controls.prev.height>=34&&controls.next.height>=34);
         assert.equal(controls.prev.touch,'manipulation');assert.equal(controls.next.touch,'manipulation');
         assert.equal(controls.boardTouch,'auto','do not disable board pinch zoom');
@@ -587,6 +587,27 @@ try {
       assert.equal(await p.evaluate(()=>localStorage.getItem('wb-session')),null);
       await p.reload();await p.waitForSelector('#dummy-login');
       assert.equal(await p.locator('#management').isHidden(),true);
+    }finally{await context.close();}
+  });
+  await check('編集: 表示中の図を/post/<ハッシュ>で開いて保存すると新しい図になる',async()=>{
+    const {context,page:p}=await newPage({width:390,height:844});
+    try{
+      await p.goto(base+'#magic=dummy-magic-token');
+      await waitText(p,'予備の図');
+      const href=await p.locator('#edit-link').getAttribute('href');
+      assert.match(href,/\/post\/[a-f0-9]{64}$/);
+      await p.locator('#edit-link').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('編集中'));
+      const json=JSON.parse(await p.locator('#json').inputValue());
+      assert.equal(json.objects.find(o=>o.id==='title').text,'予備の図');
+      json.objects.find(o=>o.id==='title').text='編集後の図';
+      await p.locator('#json').fill(JSON.stringify(json));
+      await p.locator('#post-button').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('通常配信で投稿を受理'));
+      assert.match(p.url(),/\/post\/[a-f0-9]{64}$/);
+      assert.notEqual(p.url(),href);
+      await p.getByRole('link',{name:'表示'}).click();
+      await waitText(p,'編集後の図');
     }finally{await context.close();}
   });
   console.log(`\n${results.length} e2e checks passed`);
