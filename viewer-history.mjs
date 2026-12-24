@@ -28,9 +28,8 @@ export function historyTimeline(stored,liveBoard,currentBoard,rev){
 export function showHistoryArrows(prev,next,entries,index){
  prev.disabled=index<0||index>=entries.length-1;
  next.disabled=index<=0;
- const ahead=index<0?0:entries.slice(0,index).filter(entry=>entry.inserted).length;
- next.textContent=ahead?'▶+'+ahead:'▶';
- next.setAttribute('aria-label',ahead?'次の版（差し込み'+ahead+'件）':'次の版');
+ next.textContent='▶';
+ next.setAttribute('aria-label','次の版');
 }
 
 export function createViewerAddress(location,history){

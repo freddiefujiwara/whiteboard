@@ -537,13 +537,13 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  pc.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
  const app=createApp(pc);
  assert.equal(app.keepAwake.enabled,false);
- assert.equal(pc.els['keep-awake'].textContent,'☀ 通常');
+ assert.equal(pc.els['keep-awake'].textContent,'画面 通常');
  assert.equal(pc.els['keep-awake'].attrs.title,'通常表示中（スクリーンセーバー対策OFF）。押すと画面を常時表示します');
  assert.equal(pc.els['keep-awake'].attrs['aria-label'],'通常表示中（スクリーンセーバー対策OFF）。押すと画面を常時表示します');
  assert.equal(pc.els['keep-awake'].attrs['aria-pressed'],'false');
  pc.els['keep-awake'].listeners.click();
  assert.equal(app.keepAwake.enabled,true);
- assert.equal(pc.els['keep-awake'].textContent,'☀ 常時');
+ assert.equal(pc.els['keep-awake'].textContent,'画面 常時');
  assert.equal(pc.els['keep-awake'].attrs['aria-pressed'],'true');
  assert.equal(pc.els['keep-awake'].attrs.title,'画面常時表示中（スクリーンセーバー対策ON）。押すと通常表示に戻ります');
  assert.equal(pc.els['keep-awake'].attrs['aria-label'],'画面常時表示中（スクリーンセーバー対策ON）。押すと通常表示に戻ります');
@@ -981,7 +981,7 @@ test('other device observing removed history follows current live figure',async(
  await app.syncArchive();assert.equal(texts(env)[0],'live B');assert.equal(data.size,1);
 });
 
-test('inserted figures wait on the newer side with a +N badge and present in insertion order',async()=>{
+test('inserted figures wait on the newer side without a badge and present in insertion order',async()=>{
  const live=tb(2,'live'),ins1=tb(3,'insert 1'),ins2=tb(4,'insert 2');
  const {idb}=testHistoryDB();
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
@@ -990,11 +990,11 @@ test('inserted figures wait on the newer side with a +N badge and present in ins
  assert.equal(texts(env)[0],'live');
  await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'3',board:ins1})});await flush();
  await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'4',board:ins2})});await flush();
- // Display does not change; badge shows two inserted figures ahead.
+ // Display does not change; two inserted figures wait ahead without a badge.
  assert.equal(texts(env)[0],'live');assert.equal(app.getState().rev,'2');
- assert.equal(env.els['history-next'].textContent,'▶+2');assert.equal(env.els['history-next'].disabled,false);
+ assert.equal(env.els['history-next'].textContent,'▶');assert.equal(env.els['history-next'].disabled,false);
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'insert 1');
- assert.equal(env.els['history-next'].textContent,'▶+1');
+ assert.equal(env.els['history-next'].textContent,'▶');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'insert 2');
  assert.equal(env.els['history-next'].textContent,'▶');assert.equal(env.els['history-next'].disabled,true);
  await app.navigateHistory(1);assert.equal(texts(env)[0],'insert 1');
@@ -1014,7 +1014,7 @@ test('insert via poll, invalid insert ignored, old inserted entry stays older si
  await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'x',board:ins})});await flush();
  assert.equal(env.els['history-next'].textContent,'▶');
  pollsReady=true;await app.poll();await flush();await flush();
- assert.equal(texts(env)[0],'live5');assert.equal(env.els['history-next'].textContent,'▶+1');
+ assert.equal(texts(env)[0],'live5');assert.equal(env.els['history-next'].textContent,'▶');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'poll insert');
  await app.navigateHistory(1);assert.equal(texts(env)[0],'live5');
  await app.navigateHistory(1);assert.equal(texts(env)[0],'old inserted');
