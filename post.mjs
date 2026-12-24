@@ -1,6 +1,6 @@
 import {boardDimensions} from './board-size.mjs';
 import {validatePost,request,publish} from './post-transport.mjs';
-import {readSession,saveSession,readCredential,clearCredential,clearSession} from './session.mjs';
+import {createSharedSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 export function renderPreview(doc,holder,board){
  const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
  const {width,height}=boardDimensions(board);
@@ -24,14 +24,21 @@ export function createPostApp(env){
  let session=null,board=null,inFlight=false,attempt=null;
  const gateway=w.BOARD_ENDPOINT;
  const refresh=()=>{button.disabled=!session||!board||inFlight;input.disabled=inFlight;};
- const setSession=(s,credential)=>{
-  if(!s?.viewToken||typeof s.endpoint!=='string'||!/^https?:\/\//.test(s.endpoint))throw Error('認証に失敗しました');
-  session=s;saveSession(localStorage,s,credential);
+ const setSession=s=>{
+  if(!isLoggedIn(s)||!/^https?:\/\//.test(s.endpoint))throw Error('認証に失敗しました');
+  session=s;
   login.hidden=true;logout.hidden=false;status.textContent='ログイン済み';refresh();
  };
+ const shared=createSharedSession(env,next=>{
+  if(isLoggedIn(next)&&next!==session){try{setSession(next);}catch{}}
+  else if(!isLoggedIn(next)&&session){session=null;logout.hidden=true;status.textContent='ログアウトしました';startLogin();refresh();}
+ });
  const authenticate=async body=>{
-  try{setSession(await request(fetch,AbortSignal,gateway,body),body.credential);if(body.action==='magic'){const u=new URL(location.href);u.hash='';history.replaceState(null,'',u.pathname+u.search);}}
-  catch{if(body.credential)clearCredential(localStorage);status.textContent='ログイン失敗';startLogin();}
+  try{
+   const s=body.action==='magic'?await shared.loginMagic(body.token):await shared.loginGoogle(body.credential);
+   setSession(s);
+   if(body.action==='magic'){const u=new URL(location.href);u.hash='';history.replaceState(null,'',u.pathname+u.search);}
+  }catch{status.textContent='ログイン失敗';startLogin();}
  };
  const startLogin=()=>{
   if(!gateway||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';return;}
@@ -60,17 +67,22 @@ export function createPostApp(env){
   }catch(e){status.textContent='投稿結果を確認できません：'+e.message+'。同じ内容で再試行できます。';}
   finally{inFlight=false;refresh();}
  });
- logout.addEventListener('click',()=>{clearSession(localStorage);try{w.google?.accounts?.id?.disableAutoSelect();}catch{}location.reload();});
+ logout.addEventListener('click',()=>{shared.logout();location.reload();});
  refresh();
  const magic=new URLSearchParams(location.hash.slice(1)).get('magic');
  if(magic&&gateway)authenticate({action:'magic',token:magic});
  else{
-  const saved=readSession(localStorage);
-  if(saved?.endpoint&&saved?.viewToken){try{setSession(saved);}catch{startLogin();}}
-  else{const credential=readCredential(localStorage);if(credential&&gateway)authenticate({action:'auth',credential});else startLogin();}
+  const saved=shared.restore();
+  if(isLoggedIn(saved)){try{setSession(saved);}catch{startLogin();}}
+  else if(saved?.credential&&gateway)authenticate({action:'auth',credential:saved.credential});
+  else startLogin();
  }
  return {validate,authenticate,refresh};
 }
 /* c8 ignore start -- browser bootstrap */
-if(typeof document!=='undefined'&&document.getElementById('post-button'))createPostApp({document,window,location,history,localStorage,fetch:window.fetch.bind(window),AbortSignal,crypto,setTimeout:window.setTimeout.bind(window)});
+if(typeof document!=='undefined'&&document.getElementById('post-button')){
+ const env={document,window,location,history,localStorage,fetch:window.fetch.bind(window),AbortSignal,crypto,setTimeout:window.setTimeout.bind(window),setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window)};
+ watchBuildVersion(env);
+ createPostApp(env);
+}
 /* c8 ignore stop */

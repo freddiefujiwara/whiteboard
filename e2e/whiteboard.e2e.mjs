@@ -60,12 +60,12 @@ const server = createServer((req, res) => {
         if (j.action === 'auth') {
           state.counts.auth++; state.lastAuth = j;
           res.end(JSON.stringify(state.authOk
-            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token'}
+            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token', admin: true, adminToken: 'dummy-admin-token'}
             : {ok: false}));
         } else if (j.action === 'magic') {
           state.counts.magic++; state.lastMagic = j;
           res.end(JSON.stringify(state.magicOk
-            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token'}
+            ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token', admin: false}
             : {ok: false}));
         } else if (j.action === 'read_view') {
           assert.equal(url.pathname,'/realtime');state.counts.poll++;
@@ -81,7 +81,7 @@ const server = createServer((req, res) => {
           for(const client of displayClients)client.write(`data: ${JSON.stringify(command)}\n\n`);
           res.end(JSON.stringify({ok:true,...command}));
         } else if(j.action?.startsWith('magic_admin_')){
-          if(j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
+          if(j.adminToken!=='dummy-admin-token'&&j.credential!=='dummy-credential'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
           if(j.action==='magic_admin_revoke')adminToken=null;
           if(j.action==='magic_admin_issue'||j.action==='magic_admin_rotate')adminToken=j.newToken;
           res.end(JSON.stringify({ok:true,active:!!adminToken,token:adminToken}));
@@ -203,7 +203,7 @@ try {
 
   await check('セッションが保存され、リロード後もログイン不要', async () => {
     const saved = await page.evaluate(() => localStorage.getItem('wb-session'));
-    assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token' && JSON.parse(saved).credential === 'dummy-credential');
+    assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token' && JSON.parse(saved).adminToken === 'dummy-admin-token');
     assert.equal(await page.locator('#display-link').getAttribute('aria-current'), 'page');
     assert.equal(await page.locator('#post-link').isVisible(), true);
     assert.equal(await page.locator('#magic-link').isVisible(), true);
@@ -522,12 +522,16 @@ try {
     const {context,p}=await (async()=>{const {context,page:p}=await newPage({width:390,height:844});return {context,p};})();
     const viewer=await newPage({width:1280,height:800});
     try{
+      const headerBox=async()=>p.evaluate(()=>{const h=document.querySelector('header').getBoundingClientRect();
+        const tabs=[...document.querySelectorAll('.wb-tabs .tab')].map(a=>Math.round(a.getBoundingClientRect().width));
+        return {height:Math.round(h.height),tabs};});
       // A fresh live viewer is intentional: preceding tests browse pinned URLs.
       await viewer.page.goto(base+'#magic=dummy-magic-token');
       await waitText(viewer.page,state.board.objects.find(o=>o.id==='title').text);
       await statusIs(viewer.page,'接続中');
       await p.goto(base+'post/#magic=dummy-magic-token');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      const postHeader=await headerBox();
       await p.locator('#json').fill('bad');assert.equal(await p.locator('#post-button').isDisabled(),true);
       await p.locator('#json').fill(JSON.stringify(board(1000,'投稿の図')));
       await p.waitForSelector('#preview svg');await p.locator('#post-button').click();
@@ -549,10 +553,16 @@ try {
   await check('マジックリンク管理: 既存の閲覧セッションでは管理不可、Googleログイン後にコピー・再発行・無効化',async()=>{
     const {context,page:p}=await newPage({width:390,height:844});
     try{
+      const headerBox=async()=>p.evaluate(()=>{const h=document.querySelector('header').getBoundingClientRect();
+        const tabs=[...document.querySelectorAll('.wb-tabs .tab')].map(a=>Math.round(a.getBoundingClientRect().width));
+        return {height:Math.round(h.height),tabs};});
       await p.goto(base+'post/#magic=dummy-magic-token');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      const postHeader=await headerBox();
       await p.getByRole('link',{name:'マジックリンク管理'}).click();
       await p.waitForSelector('#dummy-login');
+      assert.deepEqual(await headerBox(),postHeader);
+      assert.match(await p.locator('#status').textContent(),/管理権限がありません/);
       assert.equal(await p.locator('#management').isHidden(),true);
       await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
       await p.click('#copy-link');
@@ -585,6 +595,7 @@ try {
       // screen opens logged in, and coming back needs no second login.
       await p.getByRole('link',{name:'表示'}).click();
       await waitText(p,'予備の図');
+      assert.deepEqual(await headerBox(),postHeader);
       assert.equal(await p.locator('#logout').isVisible(),true);
       await p.locator('#magic-link').click();
       await p.waitForSelector('#management:not([hidden])');

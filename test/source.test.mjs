@@ -331,7 +331,7 @@ test('auth storage failure is swallowed',async()=>{
  assert.equal(env.els.logout.hidden,false);
  const env2=makeEnv({hash:'#magic=t',setThrow:true});
  env2.fetch=async(url,o)=>o?.body?.includes('"magic"')
-  ?{ok:true,json:async()=>({ok:true,viewToken:'vt'})}
+  ?{ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'})}
   :{ok:true,json:async()=>({ok:true,rev:'1',board})};
  createApp(env2);await flush();
  assert.equal(env2.els.logout.hidden,false);
@@ -836,6 +836,18 @@ test('credential saved on the magic screen opens the display logged in',async()=
  assert.ok(bodies[0].includes('"credential":"shared"'));
  assert.equal(env.els.logout.hidden,false);
  assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'shared');
+});
+
+test('other-tab login and logout reflect immediately',async()=>{
+ const env=makeEnv();const cap={};env.google=googleOk(env,cap);
+ createApp(env);await flush();
+ assert.equal(env.els.login.hidden,false);
+ env.storage.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'}));
+ env.window.listeners.storage({key:'wb-session'});await flush();
+ assert.equal(env.els.login.hidden,true);assert.equal(env.els.logout.hidden,false);
+ env.storage.delete('wb-session');
+ env.window.listeners.storage({key:'wb-session'});
+ assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');
 });
 
 

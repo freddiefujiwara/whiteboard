@@ -3,9 +3,10 @@ function env(opts={}){
  const els={},calls=[],cap={},token='f'.repeat(64),state={token:opts.empty?null:token};
  const document={getElementById:id=>els[id]??={listeners:{},addEventListener(k,v){this.listeners[k]=v;}}};
  const google={accounts:{id:{initialize(o){cap.login=o.callback;},renderButton(){cap.ready=true;}}}};
- const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',google:opts.delay?null:google,confirm:()=>opts.yes!==false};
+ const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',google:opts.delay?null:google,confirm:()=>opts.yes!==false,listeners:{},addEventListener(k,f){this.listeners[k]=f;}};
  const e={document,window,location:{href:'https://example.invalid/whiteboard/magic/'},fetch:async(u,o)=>{
   const b=JSON.parse(o.body);calls.push(b);
+  if(b.action==='auth')return {ok:true,status:200,json:async()=>opts.fail?{ok:false,error:'forbidden'}:{ok:true,endpoint:'https://example.invalid/live',viewToken:'vt',admin:true,adminToken:'at'}};
   if(opts.fail||b.action==='magic_admin_'+opts.failAction)return {ok:true,status:200,json:async()=>({ok:false,error:'forbidden'})};
   if(b.action==='magic_admin_revoke')state.token=null;
   if(b.action==='magic_admin_issue'||b.action==='magic_admin_rotate')state.token=b.newToken;
@@ -20,18 +21,18 @@ test('Google auth only, one link for display and posting, explicit rotation and 
  assert.equal(els.management.hidden,true);assert.equal(els.rotate.disabled,true);
  await app.copy();await app.mutate('revoke');await app.authenticate({});assert.equal(calls.length,0);
  await cap.login({credential:'google'});
- assert.equal(els.management.hidden,false);assert.equal(els.issue.disabled,true);assert.equal(JSON.parse(store.get('wb-session')).credential,'google');assert.equal(store.has('wb-magic-credential'),false);
+ assert.equal(els.management.hidden,false);assert.equal(els.issue.disabled,true);assert.equal(JSON.parse(store.get('wb-session')).adminToken,'at');assert.equal(JSON.parse(store.get('wb-session')).viewToken,'vt');assert.equal(store.has('wb-magic-credential'),false);
  await els['copy-link'].listeners.click();assert.equal(cap.clip,'https://example.invalid/whiteboard/#magic='+token);
- await app.mutate('issue');assert.equal(calls.length,1);
+ await app.mutate('issue');assert.equal(calls.length,2);
  await els.rotate.listeners.click();assert.equal(calls.at(-1).expectedToken,token);assert.equal(calls.at(-1).newToken,'07'.repeat(32));
  await els.revoke.listeners.click();assert.equal(calls.at(-1).action,'magic_admin_revoke');assert.equal(els.issue.disabled,false);
- await app.mutate('rotate');assert.equal(calls.length,3);
+ await app.mutate('rotate');assert.equal(calls.length,4);
  await els.issue.listeners.click();assert.equal(calls.at(-1).expectedToken,null);assert.equal(els.state.textContent,'発行済み');
  els.lock.listeners.click();assert.equal(els.management.hidden,true);assert.equal(store.has('wb-session'),false);assert.equal(store.has('wb-magic-credential'),false);
 });
 test('confirms destructive actions, rejects login failures and handles browser/API errors',async()=>{
  const a=env({yes:false,clipFail:true});const app=createMagicAdmin(a.e);await a.cap.login({credential:'x'});
- await app.mutate('rotate');await app.mutate('revoke');assert.equal(a.calls.length,1);
+ await app.mutate('rotate');await app.mutate('revoke');assert.equal(a.calls.length,2);
  await app.copy();assert.equal(a.els.status.textContent,'コピーできませんでした');
  const b=env({fail:true});createMagicAdmin(b.e);await b.cap.login({credential:'x'});assert.equal(b.els.management.hidden,true);
  const c=env({failAction:'rotate'});createMagicAdmin(c.e);await c.cap.login({credential:'x'});await c.els.rotate.listeners.click();assert.match(c.els.status.textContent,/結果を確認できません/);assert.equal(c.els.management.hidden,true);
@@ -44,14 +45,14 @@ test('busy prevents another action, copy, login or lock during request',async()=
  const original=e.fetch;e.fetch=async (...args)=>{if(JSON.parse(args[1].body).action==='magic_admin_rotate')await new Promise(r=>unblock=r);return original(...args)};
  const app=createMagicAdmin(e);await cap.login({credential:'x'});
  const p=app.mutate('rotate');await app.mutate('revoke');await app.copy();await app.authenticate({credential:'y'});els.lock.listeners.click();
- assert.equal(calls.length,1);assert.equal(els.management.hidden,false);unblock();await p;assert.equal(calls.length,2);
+ assert.equal(calls.length,2);assert.equal(els.management.hidden,false);unblock();await p;assert.equal(calls.length,3);
 });
 
 test('restores saved admin session on reload, clears it when expired',async()=>{
  const tick=()=>new Promise(r=>setTimeout(r,0));
  const a=env({storage:{'wb-magic-credential':'saved'}});createMagicAdmin(a.e);await tick();
  assert.equal(a.els.management.hidden,false);assert.equal(a.calls[0].credential,'saved');
- assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(JSON.parse(a.store.get('wb-session')).credential,'saved');assert.equal(a.store.has('wb-magic-credential'),false);
+ assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(JSON.parse(a.store.get('wb-session')).credential,'saved');assert.equal(a.calls[0].credential,'saved');assert.equal(a.store.has('wb-magic-credential'),false);
  const b=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/',viewToken:'vt',credential:'stale'})},fail:true});createMagicAdmin(b.e);await tick();
  assert.equal(b.els.management.hidden,true);
  assert.deepEqual(JSON.parse(b.store.get('wb-session')),{endpoint:'https://example.invalid/',viewToken:'vt'});
@@ -60,4 +61,27 @@ test('restores saved admin session on reload, clears it when expired',async()=>{
  await c.cap.login({credential:'x'});assert.equal(c.els.management.hidden,false);
  c.els.lock.listeners.click();assert.equal(c.els.management.hidden,true);
  await app.restore();assert.equal(c.els.management.hidden,true);
+});
+
+test('shared session without admin permission, and other-tab logout',async()=>{
+ const tick=()=>new Promise(r=>setTimeout(r,0));
+ const a=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt',admin:false})}});
+ createMagicAdmin(a.e);await tick();
+ assert.equal(a.els.management.hidden,true);
+ assert.match(a.els.status.textContent,/管理権限がありません/);
+ assert.equal(a.calls.length,0);
+ const b=env();createMagicAdmin(b.e);await tick();
+ assert.match(b.els.status.textContent,/Googleでログイン/);
+ const c=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt',adminToken:'at'})}});
+ createMagicAdmin(c.e);await tick();
+ assert.equal(c.els.management.hidden,false);assert.equal(c.calls[0].adminToken,'at');
+ c.store.delete('wb-session');c.e.window.listeners.storage({key:'wb-session'});
+ assert.equal(c.els.management.hidden,true);
+});
+test('restore while unlocked is a no-op',async()=>{
+ const a=env();const app=createMagicAdmin(a.e);
+ await a.cap.login({credential:'x'});
+ assert.equal(a.els.management.hidden,false);
+ await app.restore();
+ assert.equal(a.els.management.hidden,false);
 });
