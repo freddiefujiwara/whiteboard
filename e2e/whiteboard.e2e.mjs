@@ -848,6 +848,24 @@ try {
       assert.equal((await stale.json()).deleted,true);assert.equal(archives.has(currentId),false);
     }finally{await first.context.close();await second.context.close();}
   });
+  await check('最新図を削除すると、編集済みの一つ前の図が表示され、元の個別URLも残る',async()=>{
+    const revision=Math.max(Date.now(),state.rev+2);
+    const original=board(revision-1,'前の履歴の元の内容'),edited=board(revision-1,'前の履歴の修正後'),live=board(revision,'削除する最新図');
+    const [id,contentId,liveId]=await Promise.all([original,edited,live].map(b=>historyId(b)));
+    archives.set(id,{id,rev:String(revision-1),board:edited,contentId});
+    archives.set(liveId,{id:liveId,rev:String(revision),board:live});
+    state.rev=revision;state.board=live;
+    const first=await newPage(),second=await newPage();
+    try{
+      await first.page.goto(base+'#magic=dummy-magic-token');await waitText(first.page,'削除する最新図');
+      first.page.once('dialog',dialog=>dialog.accept());await first.page.click('#delete-board');
+      await waitText(first.page,'前の履歴の修正後');
+      assert.equal(await historyId(state.board),contentId);assert.ok(deletedIds.has(liveId));
+      assert.equal(archives.get(id).rev,String(revision-1));assert.equal(archives.get(id).contentId,contentId);
+      await second.page.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(second.page,'前の履歴の修正後');
+      assert.equal(new URL(second.page.url()).pathname,'/whiteboard/'+id);
+    }finally{archives.delete(id);archives.delete(contentId);await first.context.close();await second.context.close();}
+  });
   await check('履歴差し込み: 表示は変わらず▶+Nで差し込み順にプレゼンできる',async()=>{
     const {context,page:p}=await newPage({width:390,height:844},{realSse:true});
     try{

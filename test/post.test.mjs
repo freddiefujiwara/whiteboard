@@ -180,3 +180,16 @@ test('only a verified shared entry can be edited in place, with conflict and ret
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:{ok:true,entry:{id}}});
  createPostApp(unchanged.e);await waitForEditor(unchanged.els);await unchanged.els['save-history'].listeners.click();assert.match(unchanged.els.status.textContent,/同じURLで履歴を保存しました/);
 });
+
+
+test('new Pages keeps editing disabled when GAS does not advertise it, even for a previously edited URL',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const updated={...board,objects:[{...board.objects[3],text:'edited but disabled'}]};
+ const id=await historyId(board),contentId=await historyId(updated);
+ const a=env({pathname:'/whiteboard/post/'+id,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
+  crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},reply:()=>({ok:true,entry:{id,contentId,rev:'1',board:updated}})});
+ createPostApp(a.e);await waitForEditor(a.els);
+ assert.equal(a.els['history-save-panel'].hidden,true);assert.equal(a.els['save-history'].disabled,true);
+ assert.equal(JSON.parse(a.els.json.value).objects[0].text,'edited but disabled');
+ await a.els['save-history'].listeners.click();assert.equal(a.calls.length,1);
+});
