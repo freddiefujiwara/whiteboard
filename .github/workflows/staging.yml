@@ -48,6 +48,11 @@ jobs:
         node-version: '24'
     - run: npm ci
     - run: npx playwright install --with-deps chromium
+    - name: Build staging variant to identify the expected build
+      env:
+        BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
+        OUT_DIR: dist-staging
+      run: npm run build
     - name: Wait for the staging preview to be published
       run: sleep 60
     - name: Staging CIT against the real staging API (staging only)
@@ -55,4 +60,7 @@ jobs:
         WHITEBOARD_STAGING_MAGIC_TOKEN: ${{ secrets.WHITEBOARD_STAGING_MAGIC_TOKEN }}
         STAGING_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
         PROD_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
-      run: npm run test:staging-cit
+      run: |
+        EXPECTED_STAGING_BUILD=$(grep -o 'whiteboard-build" content="[a-f0-9]*' dist-staging/index.html | grep -o '[a-f0-9]\{20\}')
+        export EXPECTED_STAGING_BUILD
+        npm run test:staging-cit

@@ -115,6 +115,25 @@ async function saveAndArchive(board) {
   return saved.rev;
 }
 
+// The staging preview is shared between branches, and GitHub Pages can lag
+// behind a deploy. When CI passes the expected build marker, wait until the
+// staging page actually serves that build before exercising it.
+if (process.env.EXPECTED_STAGING_BUILD) {
+  const expected = process.env.EXPECTED_STAGING_BUILD;
+  let served = null;
+  for (let attempt = 0; attempt < 36 && served !== expected; attempt++) {
+    const html = await (await fetch(stagingUrl, {cache: 'no-store'})).text()
+      .catch(() => '');
+    served = html.match(/whiteboard-build" content="([a-f0-9]{20})"/)?.[1] ?? null;
+    if (served !== expected) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+    }
+  }
+  assert.equal(served, expected,
+    'staging page must serve the build deployed by this workflow');
+  console.log('ok - staging page serves the expected build');
+}
+
 const browser = await chromium.launch();
 const unexpected = [];
 try {
