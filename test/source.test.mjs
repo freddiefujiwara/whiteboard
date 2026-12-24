@@ -74,7 +74,7 @@ test('no endpoint configured shows unconfigured status',()=>{
 });
 
 test('login flow: prompt, credential success and failure',async()=>{
- const cap={};const env=makeEnv();
+ const cap={};const env=makeEnv({crypto:globalThis.crypto});
  env.google=googleOk(env,cap);
  let authOk=true;
  env.fetch=async(url,o)=>{
@@ -92,6 +92,8 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(env.els['display-link'].href,'https://example.invalid/whiteboard/');
  assert.equal(env.els['post-link'].href,'https://example.invalid/whiteboard/post/');
  assert.equal(env.els['magic-link'].href,'https://example.invalid/whiteboard/magic/');
+ assert.equal(env.els['edit-link'].hidden,false);
+ assert.equal(env.els['edit-link'].href,'https://example.invalid/whiteboard/post/');
  assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'cred');
  assert.equal(app.getState().rev,'1');
  authOk=false;

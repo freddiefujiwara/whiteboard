@@ -11,8 +11,8 @@ function env(opts={}){
  const document={getElementById:id=>els[id]??=element(id),createElementNS:(ns,tag)=>element(tag),createElement:element};
  const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',listeners:{},addEventListener(k,f){this.listeners[k]=f;},google:opts.google===false?null:{accounts:{id:{initialize(o){cap.login=o.callback;},renderButton(){cap.ready=true;},disableAutoSelect(){cap.logout=true;}}}}};
  const session={ok:true,viewToken:'dummy',endpoint:'https://example.invalid/live'};
- const location={hash:opts.hash||'',href:'https://example.invalid/whiteboard/post/'+(opts.hash||''),reload(){cap.reload=true;}};
- const e={document,window,location,history:{replaceState(){cap.replaced=true;}},localStorage:{getItem:k=>{if(opts.getThrow)throw Error();return store.get(k);},setItem:(k,v)=>{if(opts.setThrow)throw Error();store.set(k,v);},removeItem:k=>{if(opts.removeThrow)throw Error();store.delete(k);}},fetch:async(u,o)=>{const body=JSON.parse(o.body);calls.push(body);let data=await (opts.reply?.(body)??session);return {ok:true,status:200,json:async()=>data};},AbortSignal:{timeout:ms=>ms},crypto:{randomUUID:()=>String(calls.length)},setTimeout:f=>{cap.timer=f;}};
+ const location={hash:opts.hash||'',pathname:opts.pathname||'/whiteboard/post/',search:opts.noSearch?undefined:(opts.search||''),href:opts.href||'https://example.invalid/whiteboard/post/'+(opts.hash||''),reload(){cap.reload=true;}};
+ const e={document,window,location,history:{replaceState(s2,t,u){cap.replaced=u;}},localStorage:{getItem:k=>{if(opts.getThrow)throw Error();return store.get(k);},setItem:(k,v)=>{if(opts.setThrow)throw Error();store.set(k,v);},removeItem:k=>{if(opts.removeThrow)throw Error();store.delete(k);}},fetch:async(u,o)=>{const body=JSON.parse(o.body);calls.push(body);let data=await (opts.reply?.(body)??session);return {ok:true,status:200,json:async()=>data};},AbortSignal:{timeout:ms=>ms},crypto:opts.crypto||{randomUUID:()=>String(calls.length)},indexedDB:opts.indexedDB,setTimeout:f=>{cap.timer=f;}};
  return {e,els,store,calls,cap,session};
 }
 test('renders safe native preview of all board shapes',()=>{
@@ -75,4 +75,65 @@ test('other-tab login and logout reflect immediately',async()=>{
  store.delete('wb-session');
  e.window.listeners.storage({key:'wb-session'});
  assert.equal(els.status.textContent,'ログアウトしました');assert.equal(els.logout.hidden,true);
+});
+
+test('edit URL loads the figure JSON into the editor and saving makes a new figure',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const id=await historyId(board);
+ const edited={...board,objects:board.objects.map(o=>o.id==='d'?{...o,text:'edited'}:o)};
+ const a=env({search:'?id='+id,href:'https://example.invalid/whiteboard/post/?id='+id,
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
+  crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
+  reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board}}:{ok:true}});
+ createPostApp(a.e);await flush();
+ assert.equal(a.calls[0].action,'history_get');assert.equal(a.calls[0].id,id);
+ assert.deepEqual(JSON.parse(a.els.json.value),board);
+ assert.match(a.els.status.textContent,/編集中/);
+ assert.equal(a.cap.replaced,'/whiteboard/post/'+id);
+ assert.equal(a.els['post-button'].disabled,false);
+ a.els.json.value=JSON.stringify(edited);a.els.json.listeners.input();
+ await a.els['post-button'].listeners.click();await flush();
+ assert.equal(a.cap.replaced,'/whiteboard/post/'+await historyId(edited));
+ const b=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
+  reply:()=>({ok:true,entry:{id:'0'.repeat(64),rev:'1',board}})});
+ createPostApp(b.e);await flush();
+ assert.equal(b.els.status.textContent,'図を取得できません');
+});
+test('edit URL prefers local history without a GAS round trip',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const {createHistoryStore,makeEntry}=await import('../history.mjs');
+ const id=await historyId(board);
+ const data=new Map();
+ const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
+ const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request(undefined);}};
+ const db={createObjectStore:()=>store,transaction:()=>({objectStore:()=>store})};
+ const idb={open:()=>{const r={result:db};queueMicrotask(()=>{r.onupgradeneeded?.();r.onsuccess();});return r;}};
+ await createHistoryStore(idb).add(makeEntry(board,'1',1));
+ const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,indexedDB:idb,
+  crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})}});
+ createPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(a.calls.length,0);
+ assert.deepEqual(JSON.parse(a.els.json.value),board);
+});
+
+test('edit URL with local miss falls back to GAS; invalid id is ignored',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const id=await historyId(board);
+ const data=new Map();
+ const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
+ const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request(undefined);}};
+ const db={createObjectStore:()=>store,transaction:()=>({objectStore:()=>store})};
+ const idb={open:()=>{const r={result:db};queueMicrotask(()=>{r.onupgradeneeded?.();r.onsuccess();});return r;}};
+ const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,indexedDB:idb,
+  crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
+  reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board}}:{ok:true}});
+ createPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(a.calls[0].action,'history_get');
+ assert.deepEqual(JSON.parse(a.els.json.value),board);
+ const b=env({noSearch:true,search:'?id=not-a-hash',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})}});
+ createPostApp(b.e);await flush();
+ assert.equal(b.calls.length,0);assert.equal(b.els.status.textContent,'ログイン済み');
 });
