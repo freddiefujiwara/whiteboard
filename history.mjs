@@ -47,5 +47,6 @@ export function createHistoryStore(indexedDB){
   async list(){return pruneEntries(await req((await store('readonly')).getAll()));},
   async add(entry){return persist(entry,false);},
   async merge(entry){return persist(entry,true);},
+  async remove(hash){return req((await store('readwrite')).delete(hash));},
  };
 }

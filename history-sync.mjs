@@ -20,12 +20,20 @@ export async function findLocalHistory(store,id){
 // One serialized background round, no render callbacks. Pull only missing
 // snapshots, upload only missing IDs/older original revisions; the server's
 // revision order is authoritative once it acknowledges an entry.
-export async function syncHistoryRound(store,request){
+export async function syncHistoryRound(store,request,onDeleted=()=>{}){
  const local=await store.list(), localById=new Map();
  for(const entry of local){const id=await historyId(entry.board);if(!localById.has(id))localById.set(id,entry);}
+ const remove=async id=>{
+  const localEntry=localById.get(id);
+  if(localEntry){await store.remove(localEntry.hash);localById.delete(id);await onDeleted(id);}
+ };
  const list=async()=>{
-  const result=await request('history_list',{});
+  const result=await request('history_list',{knownIds:[...localById.keys()]});
   if(!result.ok||!Array.isArray(result.entries))throw Error('history unavailable');
+  if(result.deletedIds!==undefined){
+   if(!Array.isArray(result.deletedIds)||!result.deletedIds.every(id=>isHistoryId(id)&&localById.has(id)))throw Error('invalid deleted history');
+   for(const id of new Set(result.deletedIds))await remove(id);
+  }
   return result.entries;
  };
  let remote=await list();const remoteById=new Map(remote.map(e=>[e.id,e]));
@@ -38,7 +46,8 @@ export async function syncHistoryRound(store,request){
   if(entry&&(!existing||Number(entry.rev)<Number(existing.rev))){
    const result=await request('history_put',{rev:entry.rev,board:entry.board});
    if(!result.ok||result.entry?.id!==id)throw Error('history write failed');
-   uploaded=true;
+   if(result.deleted===true)await remove(id);
+   else uploaded=true;
   }
  }
  if(uploaded)remote=await list();

@@ -41,7 +41,7 @@ const state = {
   counts: {auth: 0, magic: 0, timing: 0, poll: 0, writes: 0},
   lastAuth: null, lastMagic: null,
 };
-const archives=new Map();
+const archives=new Map(),deletedIds=new Set();
 const displayClients=new Set();
 let displayCursor=0;
 const server = createServer((req, res) => {
@@ -95,10 +95,20 @@ const server = createServer((req, res) => {
           res.end(JSON.stringify({ok:true,pending:pendingPost}));
         } else if(j.action==='fallback_ack'){
           if(pendingPost?.postId===j.postId)pendingPost=null;res.end(JSON.stringify({ok:true,cleared:true}));
+        } else if(j.action==='prepare_history_delete'){
+          assert.equal(url.pathname,'/realtime');
+          if(j.token!=='dummy-view-token'||j.expectedRev!==String(state.rev)){res.writeHead(409);res.end('{}');return;}
+          const replacing=await historyId(state.board)===j.id;
+          if(replacing){state.rev++;state.board=j.board;}
+          res.end(JSON.stringify({ok:true,rev:String(state.rev),replaced:replacing}));
+        } else if(j.action==='history_delete'){
+          assert.equal(url.pathname,'/gas');
+          if(j.token!=='dummy-view-token'){res.writeHead(403);res.end('{}');return;}
+          archives.delete(j.id);deletedIds.add(j.id);res.end(JSON.stringify({ok:true,deleted:true}));
         } else if(j.action==='history_list'){
-          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev}))}));
+          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev})),deletedIds:(j.knownIds||[]).filter(id=>deletedIds.has(id))}));
         } else if(j.action==='history_put'){
-          const id=await historyId(j.board),old=archives.get(id);if(!old||Number(j.rev)<Number(old.rev))archives.set(id,{id,rev:j.rev,board:j.board});
+          const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||Number(j.rev)<Number(old.rev))archives.set(id,{id,rev:j.rev,board:j.board});
           res.end(JSON.stringify({ok:true,entry:{id,rev:archives.get(id).rev}}));
         } else if(j.action==='history_get'){
           const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry}:{ok:false}));
@@ -716,6 +726,31 @@ try {
       await p.getByRole('link',{name:'表示'}).click();
       await waitText(p,'編集後の図');
     }finally{await context.close();}
+  });
+  await check('削除: 編集の右に表示、最新図を削除すると一つ前が最新になり別端末も復活させない',async()=>{
+    const revision=Math.max(Date.now(),state.rev+2);
+    const prior=board(revision-1,'削除後の最新図'),current=board(revision,'削除する図');
+    const priorId=await historyId(prior),currentId=await historyId(current);
+    archives.set(priorId,{id:priorId,rev:String(revision-1),board:prior});
+    archives.set(currentId,{id:currentId,rev:String(revision),board:current});
+    state.rev=revision;state.board=current;
+    const first=await newPage({width:390,height:844}),second=await newPage({width:390,height:844});
+    try{
+      for(const screen of [first,second]){
+        await screen.page.goto(base+'#magic=dummy-magic-token');await waitText(screen.page,'削除する図');
+      }
+      assert.equal(await first.page.locator('#edit-link + #delete-board').isVisible(),true);
+      first.page.once('dialog',dialog=>dialog.dismiss());
+      await first.page.click('#delete-board');assert.equal(await firstText(first.page),'削除する図');
+      first.page.once('dialog',dialog=>dialog.accept());
+      await first.page.click('#delete-board');await waitText(first.page,'削除後の最新図');
+      await waitText(second.page,'削除後の最新図');
+      assert.equal(await historyId(state.board),priorId);assert.equal(archives.has(currentId),false);
+      assert.equal(deletedIds.has(currentId),true);
+      await second.page.waitForFunction(()=>document.querySelector('#history-next')?.disabled===true);
+      const stale=await fetch(base+'gas',{method:'POST',body:JSON.stringify({action:'history_put',token:'dummy-view-token',rev:String(revision),board:current})});
+      assert.equal((await stale.json()).deleted,true);assert.equal(archives.has(currentId),false);
+    }finally{await first.context.close();await second.context.close();}
   });
   console.log(`\n${results.length} e2e checks passed`);
 } finally {

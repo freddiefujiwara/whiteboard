@@ -5,7 +5,7 @@ import {historyId,historyBoardJson,syncHistoryRound,findLocalHistory,boardRoute,
 import {makeEntry,pruneEntries} from '../history.mjs';
 const board=(label,orientation)=>({schema:1,demo:true,...(orientation?{orientation}:{}),objects:[{type:'text',id:'t',x:1,y:2,w:3,h:4,text:label}]});
 const entry=(label,rev)=>makeEntry(board(label),rev,100);
-function local(items){let entries=items;return {list:async()=>entries,merge:async e=>{entries=pruneEntries([...entries.filter(x=>x.hash!==e.hash),e]);}};}
+function local(items){let entries=items;return {list:async()=>entries,remove:async hash=>{entries=entries.filter(e=>e.hash!==hash);},merge:async e=>{entries=pruneEntries([...entries.filter(x=>x.hash!==e.hash),e]);}};}
 function service(){const records=new Map(),calls=[];let fail='';const request=async(action,p)=>{calls.push({action,p});if(action===fail)return {ok:false};if(action==='history_list')return {ok:true,entries:[...records.values()].map(({id,rev})=>({id,rev}))};if(action==='history_put'){const id=await historyId(p.board),existing=records.get(id);const rev=existing&&Number(existing.rev)<Number(p.rev)?existing.rev:p.rev;records.set(id,{id,rev,board:p.board});return {ok:true,entry:{id,rev}};}const e=records.get(p.id);return e?{ok:true,entry:{...e}}:{ok:false};};return {request,records,calls,fail:x=>{fail=x;}};}
 test('ID is stable SHA-256 matching validated shape and respects orientation & embedded image',async()=>{
  const a=board('a','portrait');const json=historyBoardJson(a),o=JSON.parse(json);assert.equal(o.objects[0].color,'#214267');assert.equal(await historyId(a),createHash('sha256').update(json).digest('hex'));assert.equal(await historyId(a,globalThis.crypto),createHash('sha256').update(json).digest('hex'));assert.notEqual(await historyId(a),await historyId(board('a','landscape')));const im={schema:1,demo:true,objects:[{id:'i',type:'image',x:0,y:0,w:3,h:4,src:'data:image/png;base64,AAAA'}]};assert.equal(JSON.parse(historyBoardJson(im)).objects[0].src,im.objects[0].src);assert.equal(JSON.parse(historyBoardJson(im)).objects[0].text,'');
@@ -29,4 +29,19 @@ test('failed network/invalid reply does not remove local history',async()=>{
 test('individual URLs are credential-free and handle production/staging and GitHub Pages query redirect',()=>{
  const id='a'.repeat(64),base='https://example.invalid';const loc=(pathname,search='')=>({pathname,search,href:base+pathname+search+'#magic=secret'});
  assert.equal(boardRoute(loc('/whiteboard/')).id,null);assert.equal(boardRoute(loc('/whiteboard/'+id)).id,id);assert.equal(boardRoute(loc('/whiteboard/','?id='+id)).id,id);assert.equal(boardRoute(loc('/whiteboard/staging/'+id)).id,id);assert.equal(individualBoardUrl(loc('/whiteboard/staging/','?v=1'),id),base+'/whiteboard/staging/'+id);assert.equal(individualBoardUrl(loc('/whiteboard/'),id),base+'/whiteboard/'+id);assert.equal(isHistoryId(1),false);assert.throws(()=>individualBoardUrl(loc('/whiteboard/'),'bad'),/invalid history ID/);
+});
+
+test('remote tombstone removes only matching local figures and blocks stale upload',async()=>{
+ const a=local([entry('A',1),entry('B',2)]);
+ const aid=await historyId(board('A')),bid=await historyId(board('B'));
+ const deleted=[];
+ const request=async(action,p)=>{
+  if(action==='history_list'){assert.ok(p.knownIds.includes(bid));return {ok:true,entries:[{id:bid,rev:'2'}],deletedIds:[aid]};}
+  throw Error('Unexpected '+action);
+ };
+ await syncHistoryRound(a,request,id=>deleted.push(id));
+ assert.deepEqual((await a.list()).map(e=>e.title),['B']);assert.deepEqual(deleted,[aid]);
+ const b=local([entry('A',1)]);await syncHistoryRound(b,async action=>action==='history_list'?{ok:true,entries:[],deletedIds:[]}:{ok:true,entry:{id:aid},deleted:true});
+ assert.equal((await b.list()).length,0);
+ for(const deletedIds of ['invalid',['bad'],[bid]])await assert.rejects(syncHistoryRound(local([entry('A',1)]),async()=>({ok:true,entries:[],deletedIds})),/invalid deleted history/);
 });

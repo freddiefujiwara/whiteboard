@@ -927,3 +927,51 @@ test('latest individual URL follows new publications even if live read finishes 
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:b})});
  assert.equal(texts(env)[0],'次の配信');assert.equal(app.getState().rev,'2');
 });
+
+test('delete button cancels safely, deletes older figure and restores previous live figure with CAS',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const a=tb(1,'old A'),b=tb(2,'old B'),c=tb(3,'live C');
+ const [aid,bid,cid]=await Promise.all([a,b,c].map(x=>historyId(x)));
+ const {idb,data}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2),makeEntry(c,3,3)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ let confirm=false,live=c,rev='3',reject=false,fail=false;
+ env.window.confirm=()=>confirm;
+ const remote=new Map([[aid,{id:aid,rev:'1',board:a}],[bid,{id:bid,rev:'2',board:b}],[cid,{id:cid,rev:'3',board:c}]]);
+ const removed=new Set(),actions=[];
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);actions.push(j);
+  let res;
+  if(j.action==='read_view')res={ok:true,rev,board:live};
+  else if(j.action==='history_list')res={ok:true,entries:[...remote.values()].map(({id,rev})=>({id,rev})),deletedIds:j.knownIds.filter(x=>removed.has(x))};
+  else if(j.action==='history_put'){const id=await historyId(j.board);remote.set(id,{id,rev:j.rev,board:j.board});res={ok:true,entry:{id,rev:j.rev}};}
+  else if(j.action==='prepare_history_delete'){
+   if(reject==='empty')throw Error();
+   if(reject)res={ok:false,error:'conflict'};else{assert.equal(j.expectedRev,rev);if(j.board){live=j.board;rev='4';res={ok:true,rev,replaced:true};}else res={ok:true,rev,replaced:false};}
+  }else if(j.action==='history_delete'){
+   if(fail)res={ok:false};else{remote.delete(j.id);removed.add(j.id);res={ok:true,deleted:true};}
+  }else res={ok:true};
+  return {ok:true,json:async()=>res};
+ };
+ const app=createApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+cid);
+ assert.equal(env.els['delete-board'].hidden,false);
+ await env.els['delete-board'].listeners.click();assert.ok(!actions.some(x=>x.action==='history_delete'));
+ confirm=true;await app.navigateHistory(1);assert.equal(texts(env)[0],'old B');
+ reject=true;await env.els['delete-board'].listeners.click();assert.ok(!removed.has(bid));
+ reject='empty';await env.els['delete-board'].listeners.click();assert.equal(env.els.status.textContent,'削除できませんでした');reject=false;
+ fail=true;await env.els['delete-board'].listeners.click();assert.ok(!removed.has(bid));fail=false;
+ await env.els['delete-board'].listeners.click();assert.ok(removed.has(bid));assert.equal(texts(env)[0],'live C');assert.equal(data.size,2);
+ await env.els['delete-board'].listeners.click();assert.ok(removed.has(cid));assert.equal(texts(env)[0],'old A');assert.equal(app.getState().rev,'4');assert.equal(data.size,1);
+ assert.equal(env.historyUrl,'/whiteboard/'+aid);
+ await env.els['delete-board'].listeners.click();assert.equal(env.els.status.textContent,'最後の図は削除できません');assert.ok(!removed.has(aid));
+ await app.syncArchive();
+ const empty=makeEnv({endpoint:'',clientId:''});createApp(empty);await empty.els['delete-board'].listeners.click();
+});
+test('other device observing removed history follows current live figure',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const a=tb(1,'old A'),b=tb(2,'live B');const aid=await historyId(a),bid=await historyId(b);
+ const {idb,data}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);return {ok:true,json:async()=>j.action==='read_view'?{ok:true,rev:'2',board:b}:j.action==='history_list'?{ok:true,entries:[{id:bid,rev:'2'}],deletedIds:j.knownIds.includes(aid)?[aid]:[]}:{ok:true}}};
+ const app=createApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid);await app.navigateHistory(1);assert.equal(texts(env)[0],'old A');
+ await app.syncArchive();assert.equal(texts(env)[0],'live B');assert.equal(data.size,1);
+});
