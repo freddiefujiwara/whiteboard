@@ -114,8 +114,8 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ok: false, error: 'login required'}));
     return;
   }
-  if(url.pathname==='/magic/app.js'){res.setHeader('content-type','text/javascript');res.end(magicBundle.contents);return;}
-  if(url.pathname==='/magic/'){res.setHeader('content-type','text/html');res.end(magicHtml);return;}
+  if(['/magic/app.js','/whiteboard/magic/app.js'].includes(url.pathname)){res.setHeader('content-type','text/javascript');res.end(magicBundle.contents);return;}
+  if(['/magic/','/whiteboard/magic/'].includes(url.pathname)){res.setHeader('content-type','text/html');res.end(magicHtml);return;}
   if(['/post/app.js','/whiteboard/post/app.js'].includes(url.pathname)){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
   if(['/post/','/whiteboard/post/'].includes(url.pathname)){res.setHeader('content-type','text/html');res.end(postHtml);return;}
   if (['/config.js','/whiteboard/config.js'].includes(url.pathname)) {
@@ -203,7 +203,10 @@ try {
 
   await check('セッションが保存され、リロード後もログイン不要', async () => {
     const saved = await page.evaluate(() => localStorage.getItem('wb-session'));
-    assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token');
+    assert.ok(saved && JSON.parse(saved).viewToken === 'dummy-view-token' && JSON.parse(saved).credential === 'dummy-credential');
+    assert.equal(await page.locator('#display-link').getAttribute('aria-current'), 'page');
+    assert.equal(await page.locator('#post-link').isVisible(), true);
+    assert.equal(await page.locator('#magic-link').isVisible(), true);
     await page.reload();
     await waitText(page, 'ダミーの図1');
     assert.equal(await page.locator('#dummy-login').count(), 0);
@@ -572,7 +575,16 @@ try {
       assert.match(adminToken,/^[a-f0-9]{64}$/);
       await p.reload();await p.waitForSelector('#management:not([hidden])');
       assert.equal(await p.locator('#status').textContent(),'管理者認証済み');
+      assert.equal(await p.locator('a[aria-current="page"]').textContent(),'鍵');
+      // The Google credential saved here is the shared session: the display
+      // screen opens logged in, and coming back needs no second login.
+      await p.getByRole('link',{name:'表示'}).click();
+      await waitText(p,'予備の図');
+      assert.equal(await p.locator('#logout').isVisible(),true);
+      await p.locator('#magic-link').click();
+      await p.waitForSelector('#management:not([hidden])');
       await p.click('#lock');assert.equal(await p.locator('#management').isHidden(),true);
+      assert.equal(await p.evaluate(()=>localStorage.getItem('wb-session')),null);
       await p.reload();await p.waitForSelector('#dummy-login');
       assert.equal(await p.locator('#management').isHidden(),true);
     }finally{await context.close();}

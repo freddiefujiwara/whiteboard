@@ -89,13 +89,16 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(env.els.login.hidden,true);
  assert.equal(env.els.logout.hidden,false);
  assert.equal(env.els['pptx-save'].hidden,false);
- assert.equal(env.els['post-link'].hidden,false);assert.equal(env.els['post-link'].href,'https://example.invalid/whiteboard/post/');
- assert.equal(env.els['magic-link'].hidden,false);assert.equal(env.els['magic-link'].href,'https://example.invalid/whiteboard/magic/');
- assert.ok(env.storage.get('wb-session'));
+ assert.equal(env.els['display-link'].href,'https://example.invalid/whiteboard/');
+ assert.equal(env.els['post-link'].href,'https://example.invalid/whiteboard/post/');
+ assert.equal(env.els['magic-link'].href,'https://example.invalid/whiteboard/magic/');
+ assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'cred');
  assert.equal(app.getState().rev,'1');
  authOk=false;
  await app.onCredential({credential:'bad'});
  assert.equal(env.els.status.textContent,'ログイン失敗');
+ assert.equal(JSON.parse(env.storage.get('wb-session')).credential,undefined);
+ assert.equal(JSON.parse(env.storage.get('wb-session')).viewToken,'vt');
 });
 
 test('login waits for google script then retries',async()=>{
@@ -823,6 +826,16 @@ test('snapshot becomes live when the live board matches the displayed figure',as
  await env.es.onmessage({data:JSON.stringify({rev:'3',board:a})});await flush();
  assert.equal(env.els.status.textContent,'接続中');assert.equal(env.els['history-next'].disabled,true);
  await app.syncArchive();assert.ok(actions.includes('fallback_get'));
+});
+
+test('credential saved on the magic screen opens the display logged in',async()=>{
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({credential:'shared'})}});
+ const bodies=[];
+ env.fetch=async(url,o)=>{bodies.push(o?.body||'');if(o?.body?.includes('"auth"'))return {ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'})};return {ok:true,json:async()=>({ok:true,rev:'1',board})};}
+ createApp(env);await flush();
+ assert.ok(bodies[0].includes('"credential":"shared"'));
+ assert.equal(env.els.logout.hidden,false);
+ assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'shared');
 });
 
 
