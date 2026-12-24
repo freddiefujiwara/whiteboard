@@ -551,79 +551,29 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  assert.equal(throwApp.keepAwake.enabled,true);throwApp.keepAwake.stop();
 });
 
-test('history arrows: navigate, background sync, retry',async()=>{
- const data=new Map();
- const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
- const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request();}};
- const db={createObjectStore:()=>store,transaction:()=>({objectStore:()=>store})};
- const indexedDB={open:()=>{const r={result:db};queueMicrotask(()=>{r.onupgradeneeded();r.onsuccess();});return r;}};
- const bodies=[];let repostOk=true;
- const env=makeEnv({indexedDB,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
- env.fetch=async(url,o)=>{bodies.push(o?.body||'');
-  if(o?.body?.includes('write_view'))return {ok:true,json:async()=>repostOk?{ok:true,rev:'99'}:{ok:false}};
-  return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'最初の図')})};}
+test('history arrows browse locally without writes or changing the live revision',async()=>{
+ const {makeEntry}=await import('../history.mjs');
+ const boards=[tb(1,'最初の図'),tb(2,'次の図')];
+ const {idb,data}=testHistoryDB();
+ const bodies=[];
+ const env=makeEnv({indexedDB:idb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
  const app=createApp(env);await flush();
- assert.equal(env.els['history-prev'].hidden,false);
- assert.equal(env.els['history-next'].hidden,false);
- await env.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'次の図')})});await flush();
- assert.equal(data.size,2);
- await env.els['history-prev'].listeners.click();await flush();
- assert.equal(texts(env)[0],'最初の図');
- assert.equal(env.els.status.textContent,'履歴表示中');
- assert.ok(bodies.some(b=>b.includes('write_view')));
- assert.equal(app.getState().rev,'99');
- await env.els['history-prev'].listeners.click();await flush();
- assert.equal(texts(env)[0],'最初の図');
- // sync failure schedules retry, display stays, retry succeeds
- repostOk=false;
- await env.els['history-next'].listeners.click();await flush();
- assert.equal(texts(env)[0],'次の図');
- const retry=env.timers.filter(t=>t[1]===5000).at(-1);
- assert.ok(retry);
- repostOk=true;
- await retry[0]();await flush();
- // retry again with nothing pending is a no-op
- await retry[0]();await flush();
- await env.els['history-next'].listeners.click();await flush();
- assert.equal(texts(env)[0],'次の図');
- // empty history / no store
- const env2=makeEnv({endpoint:'',clientId:''});
- createApp(env2);
- await env2.els['history-prev'].listeners.click();await flush();
- await env2.els['history-next'].listeners.click();await flush();
- // store failure swallowed
+ assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});await flush();
+ assert.equal(data.size,2);await app.navigateHistory(1);
+ assert.equal(texts(env)[0],'最初の図');assert.equal(env.els.status.textContent,'履歴表示中');
+ assert.equal(app.getState().rev,'2');assert.ok(!bodies.some(b=>b.includes('write_view')));
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'最初の図');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');assert.equal(env.els.status.textContent,'接続中');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');
+ const env2=makeEnv({endpoint:'',clientId:''});const a2=createApp(env2);await a2.navigateHistory(1);
  const badIdb={open:()=>{const r={};queueMicrotask(()=>{r.error=new Error('x');r.onerror();});return r;}};
  const env3=makeEnv({indexedDB:badIdb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
- env3.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
- createApp(env3);await flush();
- await env3.els['history-prev'].listeners.click();await flush();
- // no view token: navigation displays, sync silently waits
- const d2=new Map();const rq=r=>{const q={result:r};queueMicrotask(()=>q.onsuccess());return q;};
- const st={getAll:()=>rq([...d2.values()]),put:e=>{d2.set(e.hash,e);return rq(e.hash);},delete:h=>{d2.delete(h);return rq();}};
- const db2={createObjectStore:()=>st,transaction:()=>({objectStore:()=>st})};
- const idb2={open:()=>{const q={result:db2};queueMicrotask(()=>{q.onupgradeneeded();q.onsuccess();});return q;}};
- const e4=makeEnv({indexedDB:idb2,endpoint:'',clientId:''});
- createApp(e4);
- const {makeEntry}=await import('../history.mjs');
- for(const [rev,title,time] of [[1,'古い図',1],[2,'新しい図',2]]){const e=makeEntry(tb(rev,title),rev,time);d2.set(e.hash,e);}
- await e4.els['history-prev'].listeners.click();await flush();
- assert.equal(texts(e4)[0],'古い図');
- assert.equal(e4.els.status.textContent,'履歴表示中');
- // rapid navigation: serialize writes so an older request cannot publish last
- const resolvers=[];
- const env5=makeEnv({indexedDB,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
- env5.fetch=async(url,o)=>{
-  if(o?.body?.includes('write_view'))return new Promise(res=>resolvers.push(()=>res({ok:true,json:async()=>({ok:true,rev:'100'})})));
-  return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'最初の図')})};}
- createApp(env5);await flush();
- await env5.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'次の図')})});await flush();
- const p1=env5.els['history-prev'].listeners.click();await flush();
- const p2=env5.els['history-next'].listeners.click();await flush();
- assert.equal(resolvers.length,1);
- resolvers[0]();await flush();
- assert.equal(resolvers.length,2);
- resolvers[1]();await flush();
- await p1;await p2;
+ env3.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});const a3=createApp(env3);await flush();await a3.navigateHistory(1);
+ const {idb:idb2}=testHistoryDB(boards.map((b,i)=>makeEntry(b,i+1,i+1)));
+ const env4=makeEnv({indexedDB:idb2,endpoint:'',clientId:''});const a4=createApp(env4);await a4.navigateHistory(1);
+ assert.equal(texts(env4)[0],'最初の図');assert.equal(env4.els.status.textContent,'履歴表示中');
 });
 
 test('landscape and portrait boards fit both viewport orientations and retain text alignment', async()=>{
@@ -654,39 +604,23 @@ test('landscape and portrait boards fit both viewport orientations and retain te
 });
 
 
-test('history navigation keeps the displayed cursor through an SSE acknowledgement and rapid next',async()=>{
+test('a new live revision is archived without interrupting local history; rapid right returns to live',async()=>{
  const {makeEntry}=await import('../history.mjs');
- const boards=[tb(1,'A'),tb(2,'B'),tb(3,'C')];
- const data=new Map(boards.map((b,i)=>{const e=makeEntry(b,i+1,10-i);return [e.hash,e];}));
- const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
- const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request();}};
- const db={transaction:()=>({objectStore:()=>store})};
- const idb={open:()=>{const r={result:db};queueMicrotask(()=>r.onsuccess());return r;}};
+ const boards=[tb(1,'A'),tb(2,'B'),tb(3,'C'),tb(4,'D')];
+ const {idb,data}=testHistoryDB(boards.slice(0,3).map((b,i)=>makeEntry(b,i+1,10-i)));
  const env=makeEnv({indexedDB:idb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
- let complete;const writes=[];
- env.fetch=async(url,o)=>{
-  const j=JSON.parse(o.body);
-  if(j.action==='write_view'){writes.push(j.board);return new Promise(resolve=>complete=resolve);}
-  if(j.action==='render_timing')return {ok:true};
-  return {ok:true,json:async()=>({ok:true,rev:'3',board:boards[2]})};
- };
+ const actions=[];
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);if(j.action==='render_timing')return {ok:true};return {ok:true,json:async()=>({ok:true,rev:'3',board:boards[2]})};};
  const app=createApp(env);await flush();await flush();
- assert.equal(texts(env)[0],'C','direct live board matches latest stored history');
- await app.navigateHistory(1);assert.equal(texts(env)[0],'B');
- await env.es.onmessage({data:JSON.stringify({rev:'4',board:boards[1]})});
- assert.equal(texts(env)[0],'B');assert.equal(env.els.status.textContent,'履歴表示中');
+ assert.equal(texts(env)[0],'C');await app.navigateHistory(1);assert.equal(texts(env)[0],'B');
+ await env.es.onmessage({data:JSON.stringify({rev:'4',board:boards[3]})});await flush();
+ assert.equal(data.size,4);assert.equal(texts(env)[0],'B');assert.equal(app.getState().rev,'4');assert.equal(env.els.status.textContent,'履歴表示中');
  await app.poll();env.es.onopen();assert.equal(env.els.status.textContent,'履歴表示中');
  await app.navigateHistory(1);assert.equal(texts(env)[0],'A');
- assert.equal(writes.length,1);
- complete({ok:true,json:async()=>({ok:true,rev:'4'})});await flush();
- assert.equal(writes.length,2);assert.equal(writes[1].objects[1].text,'A');
- await env.es.onmessage({data:JSON.stringify({rev:'5',board:boards[0]})});
- complete({ok:true,json:async()=>({ok:true,rev:'5'})});await flush();
- assert.equal(data.size,3);assert.equal(texts(env)[0],'A');
- await app.navigateHistory(-1);assert.equal(texts(env)[0],'B');
- complete({ok:true,json:async()=>({ok:true,rev:'6'})});await flush();
+ await Promise.all([app.navigateHistory(-1),app.navigateHistory(-1),app.navigateHistory(-1)]);
+ assert.equal(texts(env)[0],'D');assert.equal(env.els.status.textContent,'接続中');
+ assert.ok(!actions.includes('write_view'));assert.equal(app.getState().rev,'4');
 });
-
 
 function testHistoryDB(entries=[]){
  const data=new Map(entries.map(e=>[e.hash,e]));

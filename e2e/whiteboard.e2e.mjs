@@ -32,7 +32,7 @@ const state = {
   rev: 1, board: board(1, 'ダミーの図1'),
   pollFails: false, authOk: true, magicOk: true, noBoard: false,
   buildVer: '0123456789abcdef0123',
-  counts: {auth: 0, magic: 0, timing: 0, poll: 0},
+  counts: {auth: 0, magic: 0, timing: 0, poll: 0, writes: 0},
   lastAuth: null, lastMagic: null,
 };
 const archives=new Map();
@@ -71,7 +71,7 @@ const server = createServer((req, res) => {
           const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry}:{ok:false}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
-          if (j.action === 'write_view') { assert.equal(url.pathname,'/realtime');res.end(JSON.stringify({ok: j.token === 'dummy-view-token', rev: '99'})); return; }
+          if (j.action === 'write_view') { state.counts.writes++;res.end(JSON.stringify({ok:false}));return; }
           res.end(JSON.stringify({ok: true}));
         }
       });
@@ -442,7 +442,24 @@ try {
     await page.click('#history-prev');await waitText(page,'履歴A');
     await page.click('#history-next');await waitText(page,'履歴B');
     await page.click('#history-next');await waitText(page,'履歴C');
-    await statusIs(page, '履歴表示中');
+    await statusIs(page, '接続中');
+    assert.equal(state.rev,102);assert.deepEqual(state.board,c);assert.equal(state.counts.writes,0);
+  });
+
+  await check('別ブラウザの最新表示を過去版閲覧で変えず、新着を裏で保存して右端で戻る', async()=>{
+    const {context:mirrorContext,page:mirror}=await newPage({width:390,height:844});
+    try{
+      await mirror.goto(base+'#magic=dummy-magic-token');await waitText(mirror,'履歴C');
+      await page.click('#history-prev');await waitText(page,'履歴B');
+      assert.equal(await firstText(mirror),'履歴C');assert.equal(state.counts.writes,0);
+      const d=board(103,'履歴D');state.rev=103;state.board=d;
+      await emit(103,d);await waitText(mirror,'履歴D');
+      assert.equal(await firstText(page),'履歴B');await statusIs(page,'履歴表示中');
+      await page.click('#history-next');await waitText(page,'履歴C');
+      await page.click('#history-next');await waitText(page,'履歴D');await statusIs(page,'接続中');
+      assert.equal(state.counts.writes,0);assert.equal(state.rev,103);assert.deepEqual(state.board,d);
+      await page.reload();await waitText(page,'履歴D');
+    }finally{await mirrorContext.close();}
   });
 
   await check('個別URLを別ブラウザで開いてもライブ板に書き込まない',async()=>{
