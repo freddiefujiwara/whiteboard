@@ -1,0 +1,50 @@
+import {hashBoard} from './history.mjs';
+import {boardRoute,individualBoardUrl} from './history-sync.mjs';
+
+export const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
+
+export function historyTimeline(stored,liveBoard,currentBoard,rev){
+ const rest=stored.filter(entry=>!sameBoard(entry.board,liveBoard));
+ // Inserts newer than the live revision go in front of it. The viewer walks
+ // them from oldest to newest using the next arrow, without changing live.
+ const future=liveBoard?rest.filter(entry=>entry.inserted&&Number(entry.rev)>Number(rev)).sort((a,b)=>Number(b.rev)-Number(a.rev)):[];
+ const older=rest.filter(entry=>!future.includes(entry));
+ const entries=liveBoard?[...future,{board:liveBoard},...older]:stored;
+ return {entries,index:entries.findIndex(entry=>sameBoard(entry.board,currentBoard))};
+}
+
+export function showHistoryArrows(prev,next,entries,index){
+ prev.disabled=index<0||index>=entries.length-1;
+ next.disabled=index<=0;
+ const ahead=index<0?0:entries.slice(0,index).filter(entry=>entry.inserted).length;
+ next.textContent=ahead?'▶+'+ahead:'▶';
+ next.setAttribute('aria-label',ahead?'次の版（差し込み'+ahead+'件）':'次の版');
+}
+
+export function createViewerAddress(location,history){
+ const route=boardRoute(location);
+ const page=(suffix='')=>new URL(route.base+suffix,location.href);
+ const individual=id=>{
+  const url=new URL(individualBoardUrl(location,id));
+  url.search=location.search;
+  url.searchParams.delete('id');
+  return url;
+ };
+ function restoreRedirect(){
+  // Pages serves the app at its base after a 404. Keep the fragment here,
+  // since sign-in can still need it before a board is displayed.
+  if(route.id&&new URLSearchParams(location.search).has('id')){
+   const url=individual(route.id);url.hash=location.hash;
+   try{history.replaceState(history.state,'',url.pathname+url.search+url.hash);}catch{}
+  }
+ }
+ const sharePath=id=>{
+  const url=individual(id);url.searchParams.delete('v');
+  return url.pathname+url.search;
+ };
+ function showBoard(id,push){
+  // The shareable address drops the magic-link fragment and the update marker.
+  try{if(push)history.pushState(history.state,'',sharePath(id));else history.replaceState(history.state,'',sharePath(id));}catch{}
+ }
+ return {route,page,restoreRedirect,showBoard};
+}
