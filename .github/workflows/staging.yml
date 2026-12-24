@@ -1,72 +1,36 @@
-name: Deploy Staging Preview
+# TEMPORARY branch-only workflow. NEVER merge this branch into main.
+name: One-time staging CIT fixture maintenance
 
 on:
-  pull_request:
-    branches: [ "main" ]
   push:
-    branches-ignore: [ "main" ]
-  workflow_dispatch:
+    branches: [ "maintenance/staging-cit-legacy-cleanup-20261225" ]
 
 permissions:
-  contents: write
+  contents: read
 
-# All branches share the same staging page and writable GAS board. Do not
-# deploy or mutate that board concurrently with another staging CIT.
+# Share the normal CIT lock so inspection/deletion cannot race another CI.
 concurrency:
   group: whiteboard-shared-staging
   cancel-in-progress: false
 
 jobs:
-  build-staging:
+  legacy-cit-maintenance:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/maintenance/staging-cit-legacy-cleanup-20261225'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    - name: Use Node.js 24
-      uses: actions/setup-node@v7
+    - uses: actions/setup-node@v7
       with:
         node-version: '24'
-    - run: npm ci
-    - run: npm test
-    - run: npm run coverage
-    - run: npx playwright install --with-deps chromium
-    - run: npm run test:e2e
-    - name: Build staging variant
+    - name: Test exact fixture guards (local only)
+      run: node --test test/legacy-cit-cleanup.test.mjs
+    - name: One-time staging-only legacy CIT maintenance
       env:
-        BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
-        OUT_DIR: dist-staging
-      run: npm run build
-    - name: Deploy staging to GitHub Pages
-      uses: peaceiris/actions-gh-pages@v4
-      with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        publish_dir: ./dist-staging
-        destination_dir: staging
-        keep_files: true
-
-  cit:
-    needs: build-staging
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v7
-    - name: Use Node.js 24
-      uses: actions/setup-node@v7
-      with:
-        node-version: '24'
-    - run: npm ci
-    - run: npx playwright install --with-deps chromium
-    - name: Build staging variant to identify the expected build
-      env:
-        BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
-        OUT_DIR: dist-staging
-      run: npm run build
-    - name: Wait for the staging preview to be published
-      run: sleep 60
-    - name: Staging CIT against the real staging API (staging only)
-      env:
+        # Inspect first, then replace with 'delete' and the exact two verified
+        # IDs in a separate explicitly approved commit on THIS branch only.
+        LEGACY_CIT_MAINTENANCE: inspect
+        LEGACY_CIT_IDS: ""
         WHITEBOARD_STAGING_MAGIC_TOKEN: ${{ secrets.WHITEBOARD_STAGING_MAGIC_TOKEN }}
         STAGING_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
         PROD_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
-      run: |
-        EXPECTED_STAGING_BUILD=$(grep -o 'whiteboard-build" content="[a-f0-9]*' dist-staging/index.html | grep -o '[a-f0-9]\{20\}')
-        export EXPECTED_STAGING_BUILD
-        npm run test:staging-cit
+      run: node e2e/staging-legacy-cleanup.mjs
