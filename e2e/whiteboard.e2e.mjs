@@ -502,10 +502,16 @@ try {
     const {context: c6, page: p6} = await newPage({width: 390, height: 844});
     await p6.goto(base);
     await p6.waitForSelector('#keep-awake');
-    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ OFF');
+    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ 通常');
+    assert.equal(await p6.locator('#keep-awake').getAttribute('aria-pressed'), 'false');
+    assert.match(await p6.locator('#keep-awake').getAttribute('title'), /通常表示中/);
     assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
     await p6.click('#keep-awake');
-    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ ON');
+    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ 常時');
+    assert.equal(await p6.locator('#keep-awake').getAttribute('aria-pressed'), 'true');
+    assert.match(await p6.locator('#keep-awake').getAttribute('title'), /画面常時表示中/);
+    assert.equal(await p6.evaluate(() => getComputedStyle(document.querySelector('#keep-awake')).backgroundColor), 'rgb(255, 240, 194)');
+    assert.equal(await p6.evaluate(() => { const b = document.querySelector('#keep-awake'); return b.scrollWidth <= b.clientWidth; }), true);
     assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), '1');
     assert.equal(await p6.locator('#tv-keep-awake-video').count(), 0); // PC/phone: Wake Lock only
     assert.equal(await p6.evaluate(() => document.fullscreenElement), null);
@@ -736,7 +742,7 @@ try {
     }finally{await first.context.close();await second.context.close();}
   });
 
-  await check('バナー: iPhone幅で細く一段に収まり☀ON/OFFがはみ出さない',async()=>{
+  await check('バナー: iPhone幅で細く一段に収まり☀通常・常時がはみ出さない',async()=>{
     const {context,page:p}=await newPage({width:390,height:844});
     try{
       const measure=()=>p.evaluate(()=>{
@@ -754,11 +760,11 @@ try {
       await statusIs(p,'接続中');
       let m=await measure();
       assert.equal(m.height,42);assert.ok(m.headerScroll<=m.headerClient);
-      assert.ok(m.docScroll<=390);assert.equal(m.keepText,'☀ OFF');
+      assert.ok(m.docScroll<=390);assert.equal(m.keepText,'☀ 通常');
       assert.equal(m.keepFits,true);assert.ok(m.keepRight<=390);
       await p.locator('#keep-awake').click();
       m=await measure();
-      assert.equal(m.keepText,'☀ ON');assert.equal(m.keepFits,true);
+      assert.equal(m.keepText,'☀ 常時');assert.equal(m.keepFits,true);
       assert.ok(m.headerScroll<=m.headerClient);
       const displayTabs=m.tabs;
       await p.locator('#post-link').click();

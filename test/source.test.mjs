@@ -537,11 +537,16 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  pc.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
  const app=createApp(pc);
  assert.equal(app.keepAwake.enabled,false);
- assert.equal(pc.els['keep-awake'].textContent,'☀ OFF');
+ assert.equal(pc.els['keep-awake'].textContent,'☀ 通常');
+ assert.equal(pc.els['keep-awake'].attrs.title,'通常表示中（スクリーンセーバー対策OFF）。押すと画面を常時表示します');
+ assert.equal(pc.els['keep-awake'].attrs['aria-label'],'通常表示中（スクリーンセーバー対策OFF）。押すと画面を常時表示します');
  assert.equal(pc.els['keep-awake'].attrs['aria-pressed'],'false');
  pc.els['keep-awake'].listeners.click();
  assert.equal(app.keepAwake.enabled,true);
- assert.equal(pc.els['keep-awake'].textContent,'☀ ON');
+ assert.equal(pc.els['keep-awake'].textContent,'☀ 常時');
+ assert.equal(pc.els['keep-awake'].attrs['aria-pressed'],'true');
+ assert.equal(pc.els['keep-awake'].attrs.title,'画面常時表示中（スクリーンセーバー対策ON）。押すと通常表示に戻ります');
+ assert.equal(pc.els['keep-awake'].attrs['aria-label'],'画面常時表示中（スクリーンセーバー対策ON）。押すと通常表示に戻ります');
  assert.equal(pc.document.body.dataset.tvKeepAwake,'1');
  pc.els['keep-awake'].listeners.click();
  assert.equal(app.keepAwake.enabled,false);

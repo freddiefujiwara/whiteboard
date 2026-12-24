@@ -37,7 +37,7 @@ export function installKeepAwake(app){
  const kaEnv={document:io.document,navigator:env.navigator??io.window.navigator??{},location:io.location,setInterval:io.setInterval,clearInterval:io.clearInterval};
  let stored=null;try{stored=io.localStorage.getItem('wb-keep-awake');}catch{}
  let keepAwake=initialKeepAwake({stored,userAgent:kaEnv.navigator.userAgent,search:io.location.search})?startKeepAwake(kaEnv):{enabled:false,stop(){}};
- const render=()=>{ui.keepAwake.textContent=keepAwake.enabled?'☀ ON':'☀ OFF';ui.keepAwake.setAttribute('aria-pressed',String(keepAwake.enabled));};
+ const render=()=>{const on=keepAwake.enabled;ui.keepAwake.textContent=on?'☀ 常時':'☀ 通常';ui.keepAwake.setAttribute('aria-pressed',String(on));const label=on?'画面常時表示中（スクリーンセーバー対策ON）。押すと通常表示に戻ります':'通常表示中（スクリーンセーバー対策OFF）。押すと画面を常時表示します';ui.keepAwake.setAttribute('title',label);ui.keepAwake.setAttribute('aria-label',label);};
  render();
  ui.keepAwake.addEventListener('click',()=>{
   if(keepAwake.enabled){keepAwake.stop();keepAwake={enabled:false,stop(){}};}
