@@ -1,0 +1,37 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {validatePost,publish,request,RejectedPost,reconcileFallback} from '../post-transport.mjs';
+const board={schema:1,demo:true,objects:[{id:'title',type:'text',x:0,y:0,w:120,h:20,text:'test'}]};
+const valid=()=>JSON.stringify(board);
+const fake=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
+const env={AbortSignal,gateway:'https://example.invalid/gas',session:{endpoint:'https://example.invalid/live',viewToken:'dummy'},board,postId:'a'.repeat(36),submittedAt:123};
+test('validates schema, canonical fields, duplicate IDs, geometry and image',()=>{
+ assert.equal(validatePost(valid()).objects[0].color,'#214267');
+ assert.equal(validatePost(JSON.stringify({...board,orientation:'portrait'})).orientation,'portrait');
+ assert.throws(()=>validatePost(null));assert.throws(()=>validatePost('x'.repeat(200001)));assert.throws(()=>validatePost('bad'));
+ for(const v of [null,{}, {...board,orientation:'invalid'},{...board,objects:[board.objects[0],board.objects[0]]},{...board,objects:[{...board.objects[0],id:'!'}]},{...board,objects:[{...board.objects[0],x:-1}]},{...board,objects:[{...board.objects[0],type:'image',src:'https://outside'}]}])assert.throws(()=>validatePost(JSON.stringify(v)));
+ const image={...board.objects[0],type:'image',src:'data:image/png;base64,AAAA'};
+ assert.equal(validatePost(JSON.stringify({...board,objects:[image]})).objects[0].src,image.src);
+});
+test('primary accepted without fallback; network and busy fall back using same ID',async()=>{
+ let calls=[];let count=0;const fetch=async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return fake({ok:true})};
+ assert.equal((await publish({...env,fetch})).route,'realtime');assert.equal(calls.length,1);
+ calls=[];const fallback=async(u,o)=>{calls.push([u,JSON.parse(o.body)]);if(u===env.session.endpoint)throw Error('network');return fake({ok:true,queued:true})};
+ assert.equal((await publish({...env,fetch:fallback,onFallback:()=>count++})).route,'gas');assert.equal(count,1);assert.equal(calls[0][1].postId,calls[1][1].postId);assert.equal(calls[0][1].submittedAt,calls[1][1].submittedAt);
+ assert.equal((await publish({...env,fetch:async(u)=>u===env.gateway?fake({ok:true}):fake({ok:false,error:'busy'})})).route,'gas');
+});
+test('rejects forbidden, invalid and both failed',async()=>{
+ for(const f of [async()=>fake({},403),async()=>fake({ok:false,error:'forbidden'})]){
+  let attempted=false;await assert.rejects(publish({...env,fetch:f,onFallback:()=>attempted=true}),RejectedPost);assert.equal(attempted,false);
+ }
+ await assert.rejects(publish({...env,fetch:async()=>fake({},500)}));
+ await assert.rejects(request(async()=>fake({bad:true}),AbortSignal,env.gateway,{}));
+});
+test('fallback pending is promoted and acked, but failed primary stays pending',async()=>{
+ let actions=[];let preview=0,settled=0;
+ const historyRequest=async(a,p)=>{actions.push([a,p]);return {ok:true,pending:{board,postId:env.postId,submittedAt:env.submittedAt}}};
+ const opts={historyRequest,AbortSignal,session:env.session,onPending:async()=>preview++,onSettled:async()=>settled++};
+ await reconcileFallback({...opts,fetch:async()=>fake({ok:true,duplicate:true})});assert.equal(settled,1);assert.equal(actions.at(-1)[0],'fallback_ack');
+ await reconcileFallback({...opts,fetch:async()=>fake({},500)});assert.equal(preview,1);assert.equal(actions.at(-1)[0],'fallback_get');
+ await reconcileFallback({...opts,fetch:async()=>fake({},403)});assert.equal(preview,1);
+ await reconcileFallback({...opts,historyRequest:async()=>({ok:false})});await reconcileFallback({...opts,historyRequest:async()=>({ok:true,pending:null})});
+});

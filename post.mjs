@@ -1,0 +1,74 @@
+import {boardDimensions} from './board-size.mjs';
+import {validatePost,request,publish} from './post-transport.mjs';
+export function renderPreview(doc,holder,board){
+ const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
+ const {width,height}=boardDimensions(board);
+ const svg=el('svg',{viewBox:'0 0 '+width+' '+height,width,height,role:'img','aria-label':'ホワイトボードプレビュー'});
+ for(const o of board.objects){
+  let v;
+  if(o.type==='rect')v=el('rect',{x:o.x,y:o.y,width:o.w,height:o.h,rx:14,fill:o.color});
+  else if(o.type==='line')v=el('line',{x1:o.x,y1:o.y,x2:o.x+o.w,y2:o.y+o.h,stroke:o.color,'stroke-width':4});
+  else if(o.type==='image')v=el('image',{x:o.x,y:o.y,width:o.w,height:o.h,href:o.src});
+  else {
+   v=el('foreignObject',{x:o.x,y:o.y,width:o.w,height:Math.max(o.h*8,height-o.y)});
+   const text=doc.createElement('div');text.style.fontSize=o.h+'px';text.style.fontWeight='600';text.style.fontFamily='Arial,sans-serif';text.style.color=o.color;text.style.whiteSpace='pre-wrap';text.style.overflowWrap='break-word';text.textContent=o.text;v.append(text);
+  }
+  svg.append(v);
+ }
+ holder.replaceChildren(svg);
+}
+export function createPostApp(env){
+ const {document:d,window:w,location,history,localStorage,fetch,AbortSignal,crypto,setTimeout}=env;
+ const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout');
+ let session=null,board=null,inFlight=false,attempt=null;
+ const gateway=w.BOARD_ENDPOINT;
+ const refresh=()=>{button.disabled=!session||!board||inFlight;input.disabled=inFlight;};
+ const setSession=s=>{
+  if(!s?.viewToken||typeof s.endpoint!=='string'||!/^https?:\/\//.test(s.endpoint))throw Error('認証に失敗しました');
+  session=s;try{localStorage.setItem('wb-session',JSON.stringify(s));}catch{}
+  login.hidden=true;logout.hidden=false;status.textContent='ログイン済み';refresh();
+ };
+ const authenticate=async body=>{
+  try{setSession(await request(fetch,AbortSignal,gateway,body));if(body.action==='magic'){const u=new URL(location.href);u.hash='';history.replaceState(null,'',u.pathname+u.search);}}
+  catch{status.textContent='ログイン失敗';startLogin();}
+ };
+ const startLogin=()=>{
+  if(!gateway||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';return;}
+  login.hidden=false;
+  if(!w.google?.accounts?.id){setTimeout(startLogin,300);return;}
+  w.google.accounts.id.initialize({client_id:w.GOOGLE_CLIENT_ID,callback:resp=>authenticate({action:'auth',credential:resp.credential})});
+  w.google.accounts.id.renderButton(login,{theme:'outline',size:'large'});
+ };
+ const validate=()=>{
+  try{board=validatePost(input.value);renderPreview(d,preview,board);status.textContent=session?'プレビュー準備完了':'ログインしてください';}
+  catch(e){board=null;preview.replaceChildren();status.textContent='JSONエラー：'+e.message;}
+  refresh();
+ };
+ input.addEventListener('input',validate);get('preview-button').addEventListener('click',validate);
+ button.addEventListener('click',async()=>{
+  if(!session||!board||inFlight)return;
+  const normalized=JSON.stringify(board);
+  if(attempt?.normalized!==normalized)attempt={normalized,postId:crypto.randomUUID(),submittedAt:Date.now()};
+  inFlight=true;refresh();status.textContent='通常配信へ投稿中…';
+  try{
+   const result=await publish({fetch,AbortSignal,gateway,session,board,postId:attempt.postId,submittedAt:attempt.submittedAt,onFallback:()=>{status.textContent='通常配信の応答が取得できないためGASへ保存中…';}});
+   if(result.superseded)status.textContent='より新しい投稿があるため反映しませんでした';
+   else if(result.route==='gas')status.textContent='GASに保存しました（本番反映待ち）';
+   else status.textContent='通常配信で投稿を受理しました';
+   attempt=null;
+  }catch(e){status.textContent='投稿結果を確認できません：'+e.message+'。同じ内容で再試行できます。';}
+  finally{inFlight=false;refresh();}
+ });
+ logout.addEventListener('click',()=>{try{localStorage.removeItem('wb-session');w.google?.accounts?.id?.disableAutoSelect();}catch{}location.reload();});
+ refresh();
+ const magic=new URLSearchParams(location.hash.slice(1)).get('magic');
+ if(magic&&gateway)authenticate({action:'magic',token:magic});
+ else{
+  try{const saved=JSON.parse(localStorage.getItem('wb-session')||'null');if(saved)setSession(saved);else startLogin();}
+  catch{startLogin();}
+ }
+ return {validate,authenticate,refresh};
+}
+/* c8 ignore start -- browser bootstrap */
+if(typeof document!=='undefined'&&document.getElementById('post-button'))createPostApp({document,window,location,history,localStorage,fetch:window.fetch.bind(window),AbortSignal,crypto,setTimeout:window.setTimeout.bind(window)});
+/* c8 ignore stop */

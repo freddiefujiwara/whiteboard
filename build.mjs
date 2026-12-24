@@ -3,6 +3,7 @@ import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 const out=process.env.OUT_DIR||'dist';
 await mkdir(out,{recursive:true});
+await mkdir(out+'/post',{recursive:true});
 let endpoint=process.env.BOARD_ENDPOINT;
 if(!endpoint){
   const config=await readFile('config.js','utf8').catch(()=>'');
@@ -14,9 +15,12 @@ const clientId=process.env.GOOGLE_CLIENT_ID||'728154182351-5ribj1diqcp8jpfo3rnqk
 const config='window.BOARD_ENDPOINT='+JSON.stringify(endpoint||'')+';window.GOOGLE_CLIENT_ID='+JSON.stringify(clientId)+';\n';
 const html=await readFile('index.html','utf8');
 const {outputFiles:[bundle]}=await build({entryPoints:['source.mjs'],outfile:out+'/app.js',bundle:true,minify:true,platform:'browser',format:'iife',target:'es2022',write:false});
+const {outputFiles:[postBundle]}=await build({entryPoints:['post.mjs'],outfile:out+'/post/app.js',bundle:true,minify:true,platform:'browser',format:'iife',target:'es2022',write:false});
 const version=createHash('sha256').update(html).update(config).update(bundle.contents).digest('hex').slice(0,20);
 await Promise.all([
   writeFile(out+'/app.js',bundle.contents),
+  writeFile(out+'/post/app.js',postBundle.contents),
+  writeFile(out+'/post/index.html',await readFile('post.html','utf8')),
   writeFile(out+'/config.js',config),
   writeFile(out+'/index.html',html.replaceAll('__WHITEBOARD_BUILD__',version)),
   writeFile(out+'/404.html',await readFile('404.html','utf8')),

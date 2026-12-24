@@ -1,0 +1,47 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createPostApp,renderPreview} from '../post.mjs';
+const board={schema:1,demo:true,objects:[
+ {id:'a',type:'rect',x:0,y:0,w:30,h:20,color:'#abcdef'},
+ {id:'b',type:'line',x:0,y:0,w:30,h:20,color:'#abcdef'},
+ {id:'c',type:'image',x:0,y:0,w:30,h:20,color:'#abcdef',src:'data:image/png;base64,AAAA'},
+ {id:'d',type:'text',x:0,y:0,w:30,h:20,color:'#abcdef',text:'hello'}]};
+const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+function env(opts={}){
+ const els={},store=new Map(Object.entries(opts.storage||{})),calls=[],cap={};
+ const element=tag=>({tag,children:[],style:{},attrs:{},listeners:{},append(x){this.children.push(x);},replaceChildren(...x){this.children=x;},setAttribute(k,v){this.attrs[k]=v;},addEventListener(k,v){this.listeners[k]=v;}});
+ const document={getElementById:id=>els[id]??=element(id),createElementNS:(ns,tag)=>element(tag),createElement:element};
+ const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',google:opts.google===false?null:{accounts:{id:{initialize(o){cap.login=o.callback;},renderButton(){cap.ready=true;},disableAutoSelect(){cap.logout=true;}}}}};
+ const session={ok:true,viewToken:'dummy',endpoint:'https://example.invalid/live'};
+ const location={hash:opts.hash||'',href:'https://example.invalid/whiteboard/post/'+(opts.hash||''),reload(){cap.reload=true;}};
+ const e={document,window,location,history:{replaceState(){cap.replaced=true;}},localStorage:{getItem:k=>{if(opts.getThrow)throw Error();return store.get(k);},setItem:(k,v)=>{if(opts.setThrow)throw Error();store.set(k,v);},removeItem:k=>{if(opts.removeThrow)throw Error();store.delete(k);}},fetch:async(u,o)=>{const body=JSON.parse(o.body);calls.push(body);let data=await (opts.reply?.(body)??session);return {ok:true,status:200,json:async()=>data};},AbortSignal:{timeout:ms=>ms},crypto:{randomUUID:()=>String(calls.length)},setTimeout:f=>{cap.timer=f;}};
+ return {e,els,store,calls,cap,session};
+}
+test('renders safe native preview of all board shapes',()=>{
+ const {e}=env();const holder=e.document.getElementById('preview');renderPreview(e.document,holder,board);assert.equal(holder.children[0].children.length,4);assert.equal(holder.children[0].children[3].children[0].textContent,'hello');
+});
+test('auth, validation, direct publish, logout and no duplicate submit',async()=>{
+ const {e,els,store,calls,cap}=env();const app=createPostApp(e);els.json.value=JSON.stringify(board);app.validate();assert.match(els.status.textContent,/ログインしてください/);assert.equal(els['post-button'].disabled,true);assert.equal(cap.ready,true);
+ await cap.login({credential:'cred'});await flush();assert.ok(store.has('wb-session'));
+ els.json.value='broken';app.validate();assert.equal(els['post-button'].disabled,true);
+ els.json.value=JSON.stringify(board);els.json.listeners.input();assert.equal(els['post-button'].disabled,false);
+ const p=els['post-button'].listeners.click();await els['post-button'].listeners.click();await p;assert.equal(calls.filter(x=>x.action==='publish_view').length,1);assert.match(els.status.textContent,/通常配信/);
+ els.logout.listeners.click();assert.ok(cap.reload);assert.ok(cap.logout);assert.ok(!store.has('wb-session'));
+});
+test('magic session, fallback and superseded',async()=>{
+ const states={};const {e,els,calls,cap}=env({hash:'#magic=dummy',setThrow:true,reply:b=>b.action==='magic'?{ok:true,viewToken:'dummy',endpoint:'https://example.invalid/live'}:b.action==='publish_view'?states.result??Promise.reject(Error('network')):{ok:true,queued:true}});
+ createPostApp(e);await flush();assert.ok(cap.replaced);
+ els.json.value=JSON.stringify(board);els['preview-button'].listeners.click();await els['post-button'].listeners.click();assert.match(els.status.textContent,/GASに保存/);
+ assert.equal(calls[1].postId,calls[2].postId);
+ states.result={ok:true,superseded:true};await els['post-button'].listeners.click();assert.match(els.status.textContent,/新しい投稿/);
+});
+test('cached session and retry retains ID when both routes fail',async()=>{
+ let succeeds=false;const {e,els,calls,session}=env({storage:{'wb-session':JSON.stringify({viewToken:'dummy',endpoint:'https://example.invalid/live'})},removeThrow:true,reply:()=>succeeds?{ok:true}:Promise.reject(Error('network'))});
+ createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();await els['post-button'].listeners.click();assert.match(els.status.textContent,/確認できません/);
+ succeeds=true;await els['post-button'].listeners.click();assert.equal(calls[0].postId,calls.at(-1).postId);els.logout.listeners.click();
+});
+test('invalid login, missing config, delayed Google script, corrupt storage',async()=>{
+ const a=env({endpoint:''});createPostApp(a.e);assert.match(a.els.status.textContent,/未設定/);
+ const b=env({google:false,getThrow:true});createPostApp(b.e);assert.ok(b.cap.timer);
+ b.e.window.google={accounts:{id:{initialize(){},renderButton(){b.cap.ready=true}}}};b.cap.timer();assert.ok(b.cap.ready);
+ const c=env({hash:'#magic=x',reply:()=>({ok:true,endpoint:'javascript:alert(1)',viewToken:'dummy'})});createPostApp(c.e);await flush();assert.match(c.els.status.textContent,/ログイン失敗/);assert.ok(c.cap.ready);
+ const d=env({storage:{'wb-session':'invalid'}});createPostApp(d.e);assert.ok(d.cap.ready);
+});
