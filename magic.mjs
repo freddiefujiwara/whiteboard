@@ -1,14 +1,17 @@
-import {createSharedSession,hasAdmin,isLoggedIn,watchBuildVersion} from './session.mjs';
+import {createScreenSession,hasAdmin,isLoggedIn,watchBuildVersion} from './session.mjs';
 
 export function createMagicAdmin(env){
  const {document:d,window:w,location,crypto,navigator:{clipboard},setTimeout}=env;
- const history=env.history??{replaceState(){}};
  const get=id=>d.getElementById(id);
  const management=get('management'),status=get('status'),login=get('login'),state=get('state'),logout=get('logout');
  const buttons=['copy-link','issue','rotate','revoke'];
  let loginRendered=false;
- let token=null,unlocked=false,busy=false;
- const shared=createSharedSession(env,session=>sync(session));
+ let token=null,unlocked=false,busy=false,proof=null;
+ const shared=createScreenSession(env,{
+  show:session=>sync(session),
+  onPending:()=>{status.textContent='認証確認中';},
+  onFailure:()=>{if(!unlocked)status.textContent='ログイン失敗。Googleでログインしてください。';},
+ });
  const refresh=()=>{
   management.hidden=!unlocked;login.hidden=unlocked;
   logout.hidden=!isLoggedIn(shared.session);
@@ -22,17 +25,27 @@ export function createMagicAdmin(env){
  // permission shows management immediately, then the server check runs in
  // the background instead of making this screen wait behind a login UI.
  const unlock=async()=>{
-  unlocked=true;status.textContent='管理者認証済み';refresh();
-  busy=true;refresh();
-  try{await load('magic_admin_status');status.textContent='管理者認証済み';}
-  catch{unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}
-  finally{busy=false;refresh();}
+  unlocked=true;busy=true;status.textContent='管理者認証済み';refresh();
+  try{await load('magic_admin_status');}
+  catch{if(unlocked){unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}}
+  finally{finish();}
+ };
+ const adminProof=session=>session?.adminToken??session?.credential??null;
+ const finish=()=>{
+  busy=false;
+  const next=adminProof(shared.session);
+  if(next&&proof!==next)sync(shared.session);
+  else{proof=next;refresh();}
  };
  const sync=session=>{
-  if(busy)return;
-  if(hasAdmin(session)&&!unlocked){unlock();return;}
-  if(!hasAdmin(session)&&unlocked){unlocked=false;token=null;status.textContent=lockedStatus(session);startLogin();}
-  else if(!unlocked)status.textContent=lockedStatus(session);
+  const next=adminProof(session);
+  if(next!==proof){unlocked=false;token=null;}
+  if(w.BOARD_ENDPOINT&&isLoggedIn(session)&&hasAdmin(session)&&!busy&&!unlocked){proof=next;return unlock();}
+  if(!busy||!next)proof=next;
+  if(!unlocked){
+   status.textContent=w.BOARD_ENDPOINT&&w.GOOGLE_CLIENT_ID?lockedStatus(session):'認証未設定';
+   if(w.BOARD_ENDPOINT&&w.GOOGLE_CLIENT_ID)startLogin();
+  }
   refresh();
  };
  const load=async(action,fields={})=>{
@@ -40,46 +53,17 @@ export function createMagicAdmin(env){
   if(result.active===true&&typeof result.token==='string'&&result.token.length>=32)token=result.token;
   else if(result.active===false&&result.token===null)token=null;
   else throw Error('invalid response');
-  unlocked=true;
  };
- const authenticate=async response=>{
-  if(busy||typeof response?.credential!=='string')return;
-  busy=true;refresh();
-  try{
-   await shared.loginGoogle(response.credential);
-   unlocked=true;status.textContent='管理者認証済み';refresh();
-   await load('magic_admin_status');
-   status.textContent='管理者認証済み';
-  }catch{unlocked=false;token=null;status.textContent='管理者認証に失敗しました。Googleで再ログインしてください。';startLogin();}
-  finally{busy=false;refresh();}
+ const authenticate=response=>{
+  if(!busy&&typeof response?.credential==='string')return shared.authenticate(response);
  };
- const restore=async()=>{
-  const session=shared.restore();
-  if(busy||unlocked)return;
-  if(hasAdmin(session)){await unlock();return;}
-  status.textContent=lockedStatus(session);
-  refresh();startLogin();
- };
+ const restore=()=>shared.start();
  const startLogin=()=>{
   if(unlocked||loginRendered)return;
   if(!w.google?.accounts?.id){setTimeout(startLogin,300);return;}
   loginRendered=true;
   w.google.accounts.id.initialize({client_id:w.GOOGLE_CLIENT_ID,callback:authenticate});
   w.google.accounts.id.renderButton(login,{theme:'outline',size:'large'});
- };
- const start=async()=>{
-  if(!w.BOARD_ENDPOINT||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';refresh();return;}
-  const magic=new URLSearchParams((location.hash??'').slice(1)).get('magic');
-  if(magic){
-   try{
-    const session=await shared.loginMagic(magic);
-    const u=new URL(location.href);u.hash='';
-    history.replaceState(null,'',u.pathname+u.search);
-    if(hasAdmin(session)){await unlock();return;}
-    status.textContent=lockedStatus(session);refresh();startLogin();return;
-   }catch{status.textContent='ログイン失敗';}
-  }
-  restore();
  };
  const mutate=async action=>{
   if(!unlocked||busy||(action==='issue'?!!token:!token))return;
@@ -89,8 +73,8 @@ export function createMagicAdmin(env){
    const fields={expectedToken:token};
    if(action!=='revoke')fields.newToken=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
    await load('magic_admin_'+action,fields);status.textContent=action==='revoke'?'リンクを無効化しました':'リンクを発行しました';
-  }catch{unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';}
-  finally{busy=false;refresh();}
+  }catch{if(unlocked){unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';startLogin();}}
+  finally{finish();}
  };
  const copy=async()=>{
   if(!unlocked||!token||busy)return;
@@ -100,12 +84,8 @@ export function createMagicAdmin(env){
  };
  get('copy-link').addEventListener('click',copy);
  for(const action of ['issue','rotate','revoke'])get(action).addEventListener('click',()=>mutate(action));
- logout.addEventListener('click',()=>{
-  if(busy)return;
-  shared.logout();unlocked=false;token=null;
-  status.textContent='ログアウトしました。Googleでログインしてください。';refresh();startLogin();
- });
- refresh();start();
+ logout.addEventListener('click',()=>shared.logout());
+ refresh();restore();
  return {authenticate,mutate,copy,restore};
 }
 /* c8 ignore start -- browser bootstrap */

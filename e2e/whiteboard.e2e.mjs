@@ -609,6 +609,27 @@ try {
       assert.equal(await p.locator('#management').isHidden(),true);
     }finally{await context.close();}
   });
+  await check('表示・投稿・鍵の別タブでログインとログアウトが即時に揃う',async()=>{
+    const {context,page:magic}=await newPage({width:390,height:844});
+    try{
+      await context.route('https://accounts.google.com/gsi/client',route=>route.fulfill({
+        contentType:'text/javascript',body:`window.google={accounts:{id:{initialize(){},renderButton(el){el.append('Google');},prompt(){},disableAutoSelect(){}}}};`,
+      }));
+      const display=await context.newPage(),post=await context.newPage();
+      await Promise.all([magic.goto(base+'magic/'),display.goto(base),post.goto(base+'post/')]);
+      await magic.click('#dummy-login');
+      await magic.waitForSelector('#copy-link:enabled');
+      await display.waitForSelector('#pptx-save:visible');
+      await statusIs(post,'ログイン済み');
+      await post.click('#logout');
+      await magic.waitForSelector('#management',{state:'hidden'});
+      await display.waitForSelector('#login:visible');
+      await post.waitForSelector('#login:visible');
+      assert.equal(await magic.locator('#logout').isHidden(),true);
+      assert.equal(await display.locator('#pptx-save').isHidden(),true);
+      assert.equal(await magic.evaluate(()=>localStorage.getItem('wb-session')),null);
+    }finally{await context.close();}
+  });
   await check('ID指定: 2画面のSSE切替と最新板の不変、再接続は最新を表示',async()=>{
     const revision=Math.max(Date.now(),state.rev+2);
     const live=board(revision,'とても新しい図'),old=board(revision-1,'指定された図');

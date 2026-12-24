@@ -78,8 +78,8 @@ async function postJson(env,body){
 // same state immediately; a screen handles its own login/logout directly.
 export function createSharedSession(env,onChange=()=>{}){
  const storage=env.localStorage;
- let current=null;
- const apply=(session,external=false)=>{current=session;if(external)onChange(session);return session;};
+ let current=null,revision=0;
+ const apply=(session,external=false)=>{current=session;revision++;if(external)onChange(session);return session;};
  const restore=()=>{
   let saved=readSession(storage);
   if(!saved?.credential&&!saved?.adminToken){
@@ -89,16 +89,18 @@ export function createSharedSession(env,onChange=()=>{}){
   return apply(saved);
  };
  const login=async body=>{
+  const started=revision;
   let data;
   try{data=await postJson(env,body);}
   catch(error){
    // A rejected Google credential is expired/invalid: drop the admin proof
    // but keep the shared viewing session logged in.
-   if(body.credential&&!current?.adminToken)current=clearAdmin(storage);
+   if(started===revision&&body.credential&&!current?.adminToken)apply(clearAdmin(storage));
    throw error;
   }
+  if(started!==revision)return current;
   const session=mergeSession(current??readSession(storage),data,body.credential);
-  if(!isLoggedIn(session))throw Error('auth failed');
+  if(!isLoggedIn(session)||!/^https?:\/\//.test(session.endpoint))throw Error('auth failed');
   return apply(writeSession(storage,session));
  };
  const manager={
@@ -109,9 +111,13 @@ export function createSharedSession(env,onChange=()=>{}){
   // Admin operations carry the shared session's admin proof, whichever
   // screen obtained it. A rejected proof is dropped, not the session.
   adminRequest:async(action,fields={})=>{
+   const started=revision;
    const proof=current?.adminToken?{adminToken:current.adminToken}:{credential:current?.credential};
-   try{return await postJson(env,{action,...proof,...fields});}
-   catch(error){apply(clearAdmin(storage));throw error;}
+   let data;
+   try{data=await postJson(env,{action,...proof,...fields});}
+   catch(error){if(started===revision)apply(clearAdmin(storage));throw error;}
+   if(started!==revision)throw Error('session changed');
+   return data;
   },
   logout:()=>{
    clearSession(storage);
@@ -125,6 +131,40 @@ export function createSharedSession(env,onChange=()=>{}){
   if(JSON.stringify(next)!==JSON.stringify(current))apply(next,true);
  });
  return manager;
+}
+// Common startup and login flow. Screens render their own authorized controls.
+export function createScreenSession(env,{show,onFailure,onPending}){
+ const {window,location,history}=env;
+ const shared=createSharedSession(env,session=>show(session,'storage'));
+ const authenticate=async({credential,token})=>{
+  onPending();
+  let session;
+  try{session=token?await shared.loginMagic(token):await shared.loginGoogle(credential);}
+  catch{
+   await show(shared.session,'failed');
+   onFailure();return;
+  }
+  if(token&&isLoggedIn(session)){
+   const fragment=new URLSearchParams((location.hash??'').slice(1));
+   fragment.delete('magic');
+   const u=new URL(location.href);u.hash=fragment.toString();
+   try{history?.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
+  }
+  await show(session,'login');
+ };
+ return {
+  get session(){return shared.session;},
+  adminRequest:shared.adminRequest,
+  authenticate,
+  start:()=>{
+   const saved=shared.restore();
+   const token=new URLSearchParams((location.hash??'').slice(1)).get('magic');
+   if(window.BOARD_ENDPOINT&&token)return authenticate({token});
+   if(window.BOARD_ENDPOINT&&!isLoggedIn(saved)&&saved?.credential)return authenticate({credential:saved.credential});
+   return show(saved,'restore');
+  },
+  logout:()=>show(shared.logout(),'logout'),
+ };
 }
 // HTML is cached by the host for up to 10 minutes, so a just-deployed build
 // can lag behind on a phone. Poll the build marker without cache and reload
