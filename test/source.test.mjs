@@ -74,7 +74,7 @@ test('no endpoint configured shows unconfigured status',()=>{
 });
 
 test('login flow: prompt, credential success and failure',async()=>{
- const cap={};const env=makeEnv();
+ const cap={};const env=makeEnv({crypto:globalThis.crypto});
  env.google=googleOk(env,cap);
  let authOk=true;
  env.fetch=async(url,o)=>{
@@ -92,6 +92,8 @@ test('login flow: prompt, credential success and failure',async()=>{
  assert.equal(env.els['display-link'].href,'https://example.invalid/whiteboard/');
  assert.equal(env.els['post-link'].href,'https://example.invalid/whiteboard/post/');
  assert.equal(env.els['magic-link'].href,'https://example.invalid/whiteboard/magic/');
+ assert.equal(env.els['edit-link'].hidden,false);
+ assert.equal(env.els['edit-link'].href,'https://example.invalid/whiteboard/post/');
  assert.equal(JSON.parse(env.storage.get('wb-session')).credential,'cred');
  assert.equal(app.getState().rev,'1');
  authOk=false;
@@ -667,7 +669,9 @@ test('background archive sync, direct realtime transport and credential-free ind
  assert.equal(data.size,2);assert.equal(remote.size,2);assert.equal(env.els['history-prev'].disabled,false);
  authHistory=false;await app.syncArchive();assert.ok(env.timers.some(t=>t[1]===15000));
  env.document.hidden=true;await app.syncArchive();env.document.hidden=false;
- env.els['live-board'].listeners.click();assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');
+ assert.equal(env.els['live-board'],undefined);
+ env.els['history-prev'].listeners.click();await waitUntil(()=>texts(env)[0]==='archive A');
+ env.els['history-next'].listeners.click();await waitUntil(()=>texts(env)[0]==='live B');assert.equal(env.els['history-next'].disabled,true);
 });
 test('individual URL renders locally or fetches one authenticated snapshot and never publishes live board',async()=>{
  const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');const a=tb(4,'snapshot'),id=await historyId(a);
@@ -680,7 +684,7 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
    return {ok:true,json:async()=>mode==='missing'?{ok:false}:mode==='bad-id'?{ok:true,entry:{id:'x'}}:mode==='tampered'?{ok:true,entry:{id,rev:'4',board:tb(5,'bad')}}:{ok:true,entry:{id,rev:'4',board:a}}};};
   createApp(env);await waitUntil(()=>texts(env)[0]==='snapshot'||env.els.status.textContent==='図を取得できません');
   await new Promise(r=>setTimeout(r,30));
-  assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['live-board'].hidden,false);assert.ok(env.es);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
+  assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['live-board'],undefined);assert.ok(env.es);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
   if(fail)assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
   assert.deepEqual([...actions].sort(),mode==='local'?['read_view']:fail?['history_get','read_view','read_view']:['history_get','read_view']);
   assert.ok(!actions.includes('write_view'));

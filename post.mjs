@@ -1,6 +1,8 @@
 import {boardDimensions} from './board-size.mjs';
 import {validatePost,request,publish} from './post-transport.mjs';
 import {createSharedSession,isLoggedIn,watchBuildVersion} from './session.mjs';
+import {createHistoryStore} from './history.mjs';
+import {findLocalHistory,historyId,isHistoryId} from './history-sync.mjs';
 export function renderPreview(doc,holder,board){
  const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
  const {width,height}=boardDimensions(board);
@@ -21,13 +23,38 @@ export function renderPreview(doc,holder,board){
 export function createPostApp(env){
  const {document:d,window:w,location,history,localStorage,fetch,AbortSignal,crypto,setTimeout}=env;
  const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout');
- let session=null,board=null,inFlight=false,attempt=null;
+ let session=null,board=null,inFlight=false,attempt=null,editLoaded=false;
+ const editId=(()=>{const fromPath=location.pathname.match(/\/post\/([a-f0-9]{64})\/?$/)?.[1];const fromQuery=new URLSearchParams(location.search??'').get('id');return isHistoryId(fromPath)?fromPath:isHistoryId(fromQuery)?fromQuery:null;})();
  const gateway=w.BOARD_ENDPOINT;
  const refresh=()=>{button.disabled=!session||!board||inFlight;input.disabled=inFlight;};
  const setSession=s=>{
   if(!isLoggedIn(s)||!/^https?:\/\//.test(s.endpoint))throw Error('認証に失敗しました');
   session=s;
   login.hidden=true;logout.hidden=false;status.textContent='ログイン済み';refresh();
+  if(editId&&!editLoaded)loadEdit();
+ };
+ // /post/<board hash>: put the displayed figure's JSON into the editor.
+ // Local history first (the live board is saved there), then GAS history.
+ const loadEdit=async()=>{
+  editLoaded=true;
+  const u=new URL(location.href);
+  if(u.searchParams.has('id')){u.searchParams.delete('id');history.replaceState(null,'',u.pathname.replace(/\/?$/,'/')+editId+u.search);}
+  status.textContent='図を読み込み中…';
+  try{
+   let found=null;
+   if(env.indexedDB&&crypto?.subtle){
+    const entry=await findLocalHistory(createHistoryStore(env.indexedDB),editId).catch(()=>null);
+    found=entry?.board??null;
+   }
+   if(!found){
+    const result=await request(fetch,AbortSignal,gateway,{action:'history_get',token:session.viewToken,id:editId});
+    if(result.entry?.id!==editId)throw Error('not found');
+    found=result.entry.board;
+   }
+   input.value=JSON.stringify(found,null,2);
+   validate();
+   if(board)status.textContent='編集中：保存すると新しい図になります';
+  }catch{status.textContent='図を取得できません';}
  };
  const shared=createSharedSession(env,next=>{
   if(isLoggedIn(next)&&next!==session){try{setSession(next);}catch{}}
@@ -64,6 +91,10 @@ export function createPostApp(env){
    else if(result.route==='gas')status.textContent='GASに保存しました（本番反映待ち）';
    else status.textContent='通常配信で投稿を受理しました';
    attempt=null;
+   if(!result.superseded&&crypto?.subtle){
+    const id=await historyId(board,crypto).catch(()=>null);
+    if(id){const u=new URL(location.href);u.search='';history.replaceState(null,'',u.pathname.replace(/\/post\/(?:[a-f0-9]{64})?\/?$/,'/post/')+id);}
+   }
   }catch(e){status.textContent='投稿結果を確認できません：'+e.message+'。同じ内容で再試行できます。';}
   finally{inFlight=false;refresh();}
  });
@@ -77,11 +108,11 @@ export function createPostApp(env){
   else if(saved?.credential&&gateway)authenticate({action:'auth',credential:saved.credential});
   else startLogin();
  }
- return {validate,authenticate,refresh};
+ return {validate,authenticate,refresh,loadEdit};
 }
 /* c8 ignore start -- browser bootstrap */
 if(typeof document!=='undefined'&&document.getElementById('post-button')){
- const env={document,window,location,history,localStorage,fetch:window.fetch.bind(window),AbortSignal,crypto,setTimeout:window.setTimeout.bind(window),setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window)};
+ const env={document,window,location,history,localStorage,fetch:window.fetch.bind(window),AbortSignal,crypto,setTimeout:window.setTimeout.bind(window),setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),indexedDB:window.indexedDB};
  watchBuildVersion(env);
  createPostApp(env);
 }
