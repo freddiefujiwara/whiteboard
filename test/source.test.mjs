@@ -285,7 +285,8 @@ test('version check branches and update click',async()=>{
 test('logout and pptx save wiring',async()=>{
  let saveMode='ok';
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})},
-  save:async()=>{if(saveMode==='fail')throw Error();}});
+  crypto:{subtle:{digest:async()=>{throw Error('unavailable');}}},
+  save:async(_board,_Pptx,fileName)=>{assert.equal(fileName,undefined);if(saveMode==='fail')throw Error();}});
  const cap={};env.google=googleOk(env,cap);
  env.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
  createApp(env);await flush();
@@ -560,22 +561,28 @@ test('history arrows browse locally without writes or changing the live revision
  const {makeEntry}=await import('../history.mjs');const {historyId}=await import('../history-sync.mjs');
  const boards=[tb(1,'最初の図'),tb(2,'次の図')];const ids=[await historyId(boards[0]),await historyId(boards[1])];
  const {idb,data}=testHistoryDB();
- const bodies=[];
- const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const bodies=[],exports=[];
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,
+  search:'?tv=0&extra=sample-query',hash:'#sample-fragment',
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})},
+  save:async(scene,_Pptx,fileName)=>{exports.push({scene,fileName});}});
  env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
  const app=createApp(env);await flush();
  assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});await flush();
- assert.equal(data.size,2);await waitUntil(()=>env.historyUrl==='/whiteboard/'+ids[1]);
+ assert.equal(data.size,2);await waitUntil(()=>env.historyUrl==='/whiteboard/'+ids[1]+env.location.search);
+ await env.els['pptx-save'].listeners.click();
  assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['history-prev'].disabled,false);
  await app.navigateHistory(1);
  assert.equal(texts(env)[0],'最初の図');assert.equal(env.els.status.textContent,'履歴表示中');
- assert.equal(env.historyUrl,'/whiteboard/'+ids[0]);assert.deepEqual(env.historyPushes,['/whiteboard/'+ids[0]]);
+ assert.equal(env.historyUrl,'/whiteboard/'+ids[0]+env.location.search);assert.deepEqual(env.historyPushes,['/whiteboard/'+ids[0]+env.location.search]);
+ await env.els['pptx-save'].listeners.click();
+ assert.deepEqual(exports,[1,0].map(i=>({scene:boards[i],fileName:ids[i]+'.pptx'})));
  assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,false);
  assert.equal(app.getState().rev,'2');assert.ok(!bodies.some(b=>b.includes('write_view')));
  await app.navigateHistory(1);assert.equal(texts(env)[0],'最初の図');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');assert.equal(env.els.status.textContent,'接続中');
- assert.equal(env.historyUrl,'/whiteboard/'+ids[1]);assert.equal(env.els['history-next'].disabled,true);
+ assert.equal(env.historyUrl,'/whiteboard/'+ids[1]+env.location.search);assert.equal(env.els['history-next'].disabled,true);
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');
  const env2=makeEnv({endpoint:'',clientId:''});const a2=createApp(env2);await a2.navigateHistory(1);
  const badIdb={open:()=>{const r={};queueMicrotask(()=>{r.error=new Error('x');r.onerror();});return r;}};

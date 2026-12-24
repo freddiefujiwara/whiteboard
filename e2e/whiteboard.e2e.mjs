@@ -300,12 +300,14 @@ try {
     assert.equal(await firstText(page), '項目0');
   });
 
-  await check('PowerPoint保存ボタンでダウンロードできる', async () => {
+  await check('PowerPointを表示中の図の個別URLのIDで保存できる', async () => {
+    await page.waitForURL(/\/whiteboard\/[a-f0-9]{64}$/);
+    const id = new URL(page.url()).pathname.split('/').at(-1);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
       page.click('#pptx-save'),
     ]);
-    assert.match(download.suggestedFilename(), /\.pptx$/);
+    assert.equal(download.suggestedFilename(), `${id}.pptx`);
     assert.ok((await stat(await download.path())).size > 1000, 'pptx should not be empty');
     assert.match(await page.locator('#status').textContent(), /保存しました|接続中/);
   });
