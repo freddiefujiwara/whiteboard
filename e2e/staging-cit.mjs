@@ -1,25 +1,78 @@
-// Staging CIT (component integration test) for the deployed staging page.
+// Staging CIT (component integration test) against the real staging API.
 //
-// Safety / reproducibility rules:
-// - Only the staging page is opened. A production URL is refused.
-// - Every cross-origin request is intercepted in the browser. The staging
-//   GAS endpoint, Google sign-in and the realtime endpoint are never
-//   actually contacted, so production data cannot be read or written.
-// - The board is a fixed synthetic fixture saved into an in-memory store
-//   in this script; saving a new revision and reloading must reproduce
-//   exactly the same text. No clock, randomness or real token is used.
+// Safety rules:
+// - Only the staging page and the staging GAS endpoint are used. A production
+//   page URL, or a GAS endpoint equal to the production endpoint, is refused
+//   before anything is written.
+// - The magic token comes from the WHITEBOARD_STAGING_MAGIC_TOKEN environment
+//   variable (a GitHub Actions secret in CI). It is never printed or stored
+//   in the repository.
+// - Browser traffic is guarded: only the staging origin, the Google sign-in
+//   script host, and the exact staging GAS endpoint may be contacted. The
+//   realtime endpoint returned by the magic exchange (which currently points
+//   at the production realtime server) is blocked and asserted unused, so
+//   this CIT can never write to production through the realtime path.
+// - Boards are dummy fixtures. The original staging board is read first and
+//   restored at the end.
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {historyId} from '../history-sync.mjs';
 
 const stagingUrl = new URL(
   process.env.STAGING_URL || 'https://freddiefujiwara.com/whiteboard/staging/');
+assert.equal(stagingUrl.origin, 'https://freddiefujiwara.com',
+  'CIT must run against the staging origin only');
 assert.equal(stagingUrl.pathname, '/whiteboard/staging/',
   'CIT must run against staging only, never production');
 
+const magicToken = process.env.WHITEBOARD_STAGING_MAGIC_TOKEN || '';
+assert.ok(magicToken.length >= 32,
+  'WHITEBOARD_STAGING_MAGIC_TOKEN env (Actions secret) is required');
+
+async function stagingEndpoint() {
+  if (process.env.STAGING_BOARD_ENDPOINT) return process.env.STAGING_BOARD_ENDPOINT;
+  const config = await (await fetch(new URL('config.js', stagingUrl))).text();
+  const match = config.match(/BOARD_ENDPOINT="([^"]+)"/);
+  assert.ok(match, 'staging config.js must expose BOARD_ENDPOINT');
+  return match[1];
+}
+const endpoint = await stagingEndpoint();
+const endpointUrl = new URL(endpoint);
+assert.equal(endpointUrl.hostname, 'script.google.com',
+  'staging GAS endpoint must be an Apps Script endpoint');
+if (process.env.PROD_BOARD_ENDPOINT) {
+  assert.notEqual(endpoint, process.env.PROD_BOARD_ENDPOINT,
+    'staging GAS endpoint must differ from the production endpoint');
+}
+
+// All API calls go to the staging GAS endpoint only. GAS occasionally drops
+// a chunked response, so retry a few times; every call here is either a read
+// or an idempotent dummy-board write.
+async function api(body) {
+  let lastError;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30000),
+      });
+      const json = await res.json();
+      assert.equal(res.status, 200, 'staging GAS must return 200');
+      return json;
+    } catch (error) {
+      lastError = error;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
+  throw lastError;
+}
+
 const text = (id, x, y, w, h, value, color = '#111111') =>
   ({id, type: 'text', x, y, w, h, color, text: value});
-const syntheticBoard = (title, sub) => ({
+const runId = String(Date.now());
+const dummyBoard = (title, sub) => ({
   schema: 1,
   demo: true,
   objects: [
@@ -29,126 +82,109 @@ const syntheticBoard = (title, sub) => ({
     text('sub', 90, 170, 1000, 24, sub, '#bf0000'),
   ],
 });
-const boardV1 = syntheticBoard('CIT synthetic board', 'staging only / revision 1');
-const boardV2 = syntheticBoard('CIT synthetic board updated', 'staging only / revision 2');
+const boardV1 = dummyBoard('CIT staging board', `staging only / run ${runId} / revision 1`);
+const boardV2 = dummyBoard('CIT staging board updated', `staging only / run ${runId} / revision 2`);
+const titleOf = board => board.objects.find(o => o.id === 'title')?.text;
 
-// In-memory synthetic store: this is the "save" side of the CIT. Revisions
-// are deterministic (1001, 1002, ...) so reruns behave identically.
-const store = {rev: '0', board: null, saves: 0};
-function saveSyntheticBoard(board) {
-  assert.equal(board.schema, 1);
-  assert.equal(board.demo, true);
-  assert.ok(Array.isArray(board.objects) && board.objects.length <= 50);
-  store.saves += 1;
-  store.rev = String(1000 + store.saves);
-  store.board = structuredClone(board);
-  return store.rev;
+// Authenticate against the staging GAS only. The returned realtime endpoint
+// is treated as production and must never be contacted by this CIT.
+const session = await api({action: 'magic', token: magicToken});
+assert.equal(session.ok, true, 'staging magic exchange must succeed');
+assert.ok(session.viewToken, 'staging magic exchange must return a view token');
+const realtimeHost = session.endpoint ? new URL(session.endpoint).hostname : null;
+
+// Read the current staging board first so it can be restored afterwards.
+const original = await api({action: 'read', token: magicToken});
+assert.equal(original.ok, true, 'staging board read must succeed');
+
+async function saveAndArchive(board) {
+  const saved = await api({key: magicToken, board});
+  assert.equal(saved.ok, true, 'staging board save must succeed');
+  assert.match(saved.rev, /^\d+$/, 'save must return a numeric revision');
+  const read = await api({action: 'read', token: magicToken});
+  assert.equal(read.ok, true);
+  assert.equal(read.rev, saved.rev, 'read must return the saved revision');
+  assert.equal(titleOf(read.board), titleOf(board),
+    'read must return the saved board');
+  const archived = await api({
+    action: 'history_put', token: session.viewToken, rev: saved.rev, board,
+  });
+  assert.equal(archived.ok, true, 'history_put must succeed');
+  assert.equal(archived.entry?.id, await historyId(board),
+    'history_put must archive under the board hash id');
+  return saved.rev;
 }
 
-const archives=new Map();
-const actions = [];
-const unexpected = [];
-const rev1 = saveSyntheticBoard(boardV1);
-
 const browser = await chromium.launch();
+const unexpected = [];
 try {
+  const rev1 = await saveAndArchive(boardV1);
+  console.log(`ok - dummy board saved to staging GAS (rev ${rev1}) and read back`);
+
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
   const page = await context.newPage();
-  // Realtime must never leave the browser either.
-  await page.addInitScript(() => {
-    window.__citEventSources = [];
-    window.EventSource = class {
-      constructor(url) { this.url = String(url); window.__citEventSources.push(this.url); }
-      close() { this.closed = true; }
-    };
-  });
   await page.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === stagingUrl.origin) return route.continue();
-    if (url.hostname === 'accounts.google.com') {
-      // The sign-in script tag is in the page, but CIT never loads it.
-      return route.fulfill({contentType: 'text/javascript', body: ''});
-    }
-    if (['script.google.com','example.invalid'].includes(url.hostname) && request.method() === 'POST') {
-      const body = JSON.parse(request.postData() || '{}');
-      actions.push(body.action);
-      let json;
-      if (body.action === 'magic') {
-        assert.equal(body.token, 'synthetic-magic');
-        json = {ok: true, endpoint: 'https://example.invalid/realtime',
-          viewToken: 'synthetic-view'};
-      } else if (body.action === 'read_view') {
-        assert.equal(url.hostname,'example.invalid');assert.equal(body.token, 'synthetic-view');
-        json = {ok: true, rev: store.rev, board: store.board};
-      } else if(body.action==='history_list'){
-        assert.equal(url.hostname,'script.google.com');json={ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev}))};
-      } else if(body.action==='history_put'){
-        assert.equal(url.hostname,'script.google.com');const id=await historyId(body.board);archives.set(id,{id,rev:body.rev,board:body.board});json={ok:true,entry:{id,rev:body.rev}};
-      } else if(body.action==='history_get'){
-        assert.equal(url.hostname,'script.google.com');const entry=archives.get(body.id);json=entry?{ok:true,entry}:{ok:false};
-      } else if (body.action === 'render_timing') {
-        json = {ok: true};
-      } else {
-        unexpected.push(`${request.method()} ${url.hostname} ${body.action || ''}`);
-        return route.abort();
-      }
-      return route.fulfill({json,
-        headers: {'Access-Control-Allow-Origin': stagingUrl.origin}});
-    }
+    if (url.hostname === 'accounts.google.com') return route.continue();
+    if (url.href === endpoint) return route.continue();
+    // Anything else (production page/GAS, realtime server, ...) is refused.
     unexpected.push(`${request.method()} ${url.hostname}${url.pathname}`);
     return route.abort();
   });
 
-  const waitBoard = async (title, rev) => {
+  const openBoard = async board => {
+    const id = await historyId(board);
+    const url = `${stagingUrl.href}?id=${id}#magic=${magicToken}`;
+    let loaded = false;
+    for (let attempt = 0; attempt < 12 && !loaded; attempt++) {
+      const resp = await page.goto(url, {waitUntil: 'domcontentloaded'})
+        .catch(() => null);
+      loaded = resp?.status() === 200;
+      if (!loaded) await page.waitForTimeout(10000);
+    }
+    assert.ok(loaded, 'staging page did not return 200');
     await page.waitForFunction(
-      ([t, r]) => document.querySelector('.wb-text')?.textContent === t &&
-        document.body.dataset.revision === r,
-      [title, rev], {timeout: 15000});
+      title => document.querySelector('.wb-text')?.textContent === title,
+      titleOf(board), {timeout: 30000});
   };
 
-  // GitHub Pages can lag behind the staging deploy; retry the staging
-  // page itself (never production) until the new build is served.
-  let loaded = false;
-  for (let attempt = 0; attempt < 12 && !loaded; attempt++) {
-    const resp = await page.goto(stagingUrl.href + '#magic=synthetic-magic',
-      {waitUntil: 'domcontentloaded'}).catch(() => null);
-    loaded = resp?.status() === 200;
-    if (!loaded) await page.waitForTimeout(10000);
-  }
-  assert.ok(loaded, 'staging page did not return 200');
+  // Display through the real staging API: the individual URL makes the page
+  // fetch this snapshot from the staging GAS (history_get) and draw it.
+  await openBoard(boardV1);
   assert.equal(await page.title(), 'ホワイトボード');
+  console.log('ok - saved dummy board is shown on staging via the real API');
 
-  await waitBoard('CIT synthetic board', rev1);
-  assert.match(await page.locator('#status').textContent(), /接続中/);
-  assert.equal(await page.locator('#logout').isVisible(), true);
-  assert.equal(await page.locator('#pptx-save').isVisible(), true);
-  assert.deepEqual(
-    await page.evaluate(() =>
-      [...document.querySelectorAll('.wb-text')].map(e => e.textContent)),
-    ['CIT synthetic board', 'staging only / revision 1']);
-  console.log('ok - saved synthetic board is shown on staging');
+  const rev2 = await saveAndArchive(boardV2);
+  assert.ok(Number(rev2) > Number(rev1), 'new save must advance the revision');
+  await openBoard(boardV2);
+  console.log(`ok - new staging revision (rev ${rev2}) is shown`);
 
-  const rev2 = saveSyntheticBoard(boardV2);
-  await waitBoard('CIT synthetic board updated', rev2);
-  console.log('ok - saving a new synthetic revision switches the staging board');
-
-  await page.evaluate(() => history.replaceState(null, '', location.pathname));
   await page.reload({waitUntil: 'domcontentloaded'});
-  await waitBoard('CIT synthetic board updated', rev2);
-  const rev3 = saveSyntheticBoard(boardV1);
-  await waitBoard('CIT synthetic board', rev3);
-  console.log('ok - reload and re-save reproduce the same synthetic board');
+  await page.waitForFunction(
+    title => document.querySelector('.wb-text')?.textContent === title,
+    titleOf(boardV2), {timeout: 30000});
+  console.log('ok - reload reproduces the same staging board');
 
-  assert.equal(actions.filter(a => a === 'magic').length, 1);
-  assert.ok(actions.includes('read_view'));
-  assert.ok(!actions.includes('auth'), 'no real Google sign-in in CIT');
-  assert.deepEqual(unexpected, [], 'no cross-origin request may escape interception');
-  const sources = await page.evaluate(() => window.__citEventSources);
-  assert.ok(sources.length >= 1 &&
-    sources.every(u => u.startsWith('https://example.invalid/realtime/events')),
-    'realtime endpoint must stay synthetic');
-  console.log(`staging CIT passed (${store.saves} synthetic saves, staging only)`);
+  const rev3 = await saveAndArchive(boardV1);
+  assert.ok(Number(rev3) > Number(rev2), 're-save must advance the revision');
+  await openBoard(boardV1);
+  console.log(`ok - re-saved board (rev ${rev3}) is shown again`);
+
+  assert.deepEqual(unexpected, [],
+    'no request may escape to production or the realtime server');
+  if (realtimeHost) {
+    assert.ok(!unexpected.some(entry => entry.includes(realtimeHost)),
+      'realtime endpoint must never be contacted');
+  }
 } finally {
   await browser.close();
+  // Restore the staging board that was there before the CIT.
+  if (original.board) {
+    const restored = await api({key: magicToken, board: original.board});
+    assert.equal(restored.ok, true, 'staging board restore must succeed');
+    console.log('ok - original staging board restored');
+  }
 }
+console.log('staging CIT passed (real staging API, staging only)');

@@ -50,5 +50,9 @@ jobs:
     - run: npx playwright install --with-deps chromium
     - name: Wait for the staging preview to be published
       run: sleep 60
-    - name: Staging CIT with a synthetic board (staging only)
+    - name: Staging CIT against the real staging API (staging only)
+      env:
+        WHITEBOARD_STAGING_MAGIC_TOKEN: ${{ secrets.WHITEBOARD_STAGING_MAGIC_TOKEN }}
+        STAGING_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
+        PROD_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
       run: npm run test:staging-cit

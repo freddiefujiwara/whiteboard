@@ -47,7 +47,7 @@ node scripts/browser.mjs
 
 ## Staging CIT
 
-`npm run test:staging-cit` はデプロイ済みステージング画面だけを開き、外部通信をすべて遮断して固定の synthetic board を保存・表示・再保存する再現性確認です。本番画面・本番GAS・実トークンには接続しません。CIではステージングデプロイ後にだけ実行します。
+`npm run test:staging-cit` はデプロイ済みステージング画面と実ステージングGAS APIを使い、ダミーボードの保存・読み戻し・個別URL表示・新rev・リロード・再保存を検証します。magicトークンはActions Secret（WHITEBOARD_STAGING_MAGIC_TOKEN）から渡し、本番画面・本番GAS・realtimeサーバーへの通信はコード上で遮断・検出します。終了時に元のステージングボードへ復元します。CIではステージングデプロイ後にだけ実行します。
 
 ## テレビ表示
 
