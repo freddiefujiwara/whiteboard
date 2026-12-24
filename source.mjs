@@ -2,11 +2,12 @@ import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
-import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
+import {createHistoryStore,makeEntry} from './history.mjs';
 import {createScreenSession,isLoggedIn} from './session.mjs';
 import {createBoardRenderer} from './board-renderer.mjs';
 import {request,reconcileFallback} from './post-transport.mjs';
-import {isHistoryId,historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
+import {isHistoryId,historyId,syncHistoryRound,findLocalHistory,boardRoute} from './history-sync.mjs';
+import {createViewerAddress,historyTimeline,sameBoard,showHistoryArrows} from './viewer-history.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
@@ -15,34 +16,26 @@ const renderer=createBoardRenderer(env,root,document.getElementById('text-layer'
 const {fit,element,layoutTextLayer}=renderer;
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link'),deleteButton=document.getElementById('delete-board');editLink.href=new URL(route.base+'post/',location.href).href;const prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
+const {route,page,restoreRedirect,showBoard:setBoardUrl}=createViewerAddress(location,history);
+document.getElementById('display-link').href=page().href;
+document.getElementById('post-link').href=page('post/').href;
+document.getElementById('magic-link').href=page('magic/').href;
+const editLink=document.getElementById('edit-link'),deleteButton=document.getElementById('delete-board');
+editLink.href=page('post/').href;
+const prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
 const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
-// A Pages 404 redirect serves the app at its base, then restore the clean URL.
-if(route.id&&new URLSearchParams(location.search).has('id')){
- const u=new URL(individualBoardUrl(location,route.id));u.search=location.search;u.searchParams.delete('id');u.hash=location.hash;
- try{history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
-}
+restoreRedirect();
 let displayCursor=null,initialSnapshot=Promise.resolve();
 let archiveTimer=null,archiveSyncing=false,currentId=null,urlPushPending=false;
 let liveBoard=null,historyMode=Boolean(route.id),fallbackPreview=null,entriesCache=[],currentIndex=-1;
 let historyWrites=Promise.resolve(), navigation=Promise.resolve(), deleting=false;
 const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
 const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});scheduleArchive();};
-const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
 async function refreshArrows(){
  const stored=historyStore?await historyStore.list().catch(()=>[]):[];
- const rest=stored.filter(entry=>!sameBoard(entry.board,liveBoard));
- // Inserted figures sit on the newer side of the live board: pressing ▶
- // walks them in insertion order without ever replacing the live figure.
- const future=liveBoard?rest.filter(entry=>entry.inserted&&Number(entry.rev)>Number(rev)).sort((a,b)=>Number(b.rev)-Number(a.rev)):[];
- const older=rest.filter(entry=>!future.includes(entry));
- entriesCache=liveBoard?[...future,{board:liveBoard},...older]:stored;
- currentIndex=entriesCache.findIndex(entry=>sameBoard(entry.board,currentBoard));
- prevButton.disabled=currentIndex<0||currentIndex>=entriesCache.length-1;
- nextButton.disabled=currentIndex<=0;
- const ahead=currentIndex<0?0:entriesCache.slice(0,currentIndex).filter(entry=>entry.inserted).length;
- nextButton.textContent=ahead?'▶+'+ahead:'▶';
- nextButton.setAttribute('aria-label',ahead?'次の版（差し込み'+ahead+'件）':'次の版');
+ const {entries,index}=historyTimeline(stored,liveBoard,currentBoard,rev);
+ entriesCache=entries;currentIndex=index;
+ showHistoryArrows(prevButton,nextButton,entries,index);
 }
 let lastInsertRev=0;
 function acceptInsert(j){
@@ -51,18 +44,9 @@ function acceptInsert(j){
  if(historyStore)historyWrites=historyWrites.then(()=>historyStore.merge({...makeEntry(j.board,j.rev,Date.now()),inserted:true})).then(()=>refreshArrows()).catch(()=>{});
  scheduleArchive();
 }
-function boardUrl(id){
- const u=new URL(individualBoardUrl(location,id));u.search=location.search;u.searchParams.delete('id');u.searchParams.delete('v');
- return u.pathname+u.search;
-}
-function setBoardUrl(id,push){
- try{if(push)history.pushState(history.state,'',boardUrl(id));else history.replaceState(history.state,'',boardUrl(id));}catch{}
-}
-// Every figure gets its own /whiteboard/<sha256> URL in the address bar.
-// The hash (which may carry a magic link) is dropped so the URL is shareable.
 function setCurrentId(id){
  currentId=id;deleteButton.disabled=deleting||!id;
- editLink.href=new URL(route.base+'post/'+(id??''),location.href).href;
+ editLink.href=page('post/'+(id??'')).href;
 }
 function updateLink(board){
  setCurrentId(null);
@@ -232,7 +216,7 @@ function showAuthed(){
 const shared=createScreenSession(env,{
  show(next,reason){
   if(reason==='logout'||(!isLoggedIn(next)&&linked)){
-   linked=false;location.replace(new URL(route.base,location.href).href);
+   linked=false;location.replace(page().href);
   }else if(isLoggedIn(next)){
    if(linked&&(next.endpoint!==realtime.endpoint||next.viewToken!==realtime.viewToken)){location.reload();return;}
    document.getElementById('login').hidden=true;showAuthed();realtime=next;
@@ -302,7 +286,7 @@ async function checkVersion(){
  }catch{}finally{checkingVersion=false;}
 }
 update.addEventListener('click',()=>{
- const next=new URL(route.base,location.href);
+ const next=page();
  next.search=location.search;next.searchParams.delete('id');next.searchParams.set('v',String(Date.now()));
  location.replace(next.href);
 });
@@ -318,8 +302,7 @@ function navigateHistory(delta){
  const step=async()=>{
   await historyWrites;await refreshArrows();
   if(!entriesCache.length)return;
-  // The authoritative live board is the rightmost position, regardless of
-  // prior replays of an older snapshot. All other positions are local-only.
+  // Use the local timeline only; moving between entries never changes live.
   const index=Math.max(0,currentIndex);
   const target=Math.min(Math.max(index+delta,0),entriesCache.length-1);
   if(target===index)return;
