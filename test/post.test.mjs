@@ -9,7 +9,7 @@ function env(opts={}){
  const els={},store=new Map(Object.entries(opts.storage||{})),calls=[],cap={};
  const element=tag=>({tag,children:[],style:{},attrs:{},listeners:{},append(x){this.children.push(x);},replaceChildren(...x){this.children=x;},setAttribute(k,v){this.attrs[k]=v;},addEventListener(k,v){this.listeners[k]=v;}});
  const document={getElementById:id=>els[id]??=element(id),createElementNS:(ns,tag)=>element(tag),createElement:element};
- const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',google:opts.google===false?null:{accounts:{id:{initialize(o){cap.login=o.callback;},renderButton(){cap.ready=true;},disableAutoSelect(){cap.logout=true;}}}}};
+ const window={BOARD_ENDPOINT:opts.endpoint??'https://example.invalid/gas',GOOGLE_CLIENT_ID:'client',listeners:{},addEventListener(k,f){this.listeners[k]=f;},google:opts.google===false?null:{accounts:{id:{initialize(o){cap.login=o.callback;},renderButton(){cap.ready=true;},disableAutoSelect(){cap.logout=true;}}}}};
  const session={ok:true,viewToken:'dummy',endpoint:'https://example.invalid/live'};
  const location={hash:opts.hash||'',href:'https://example.invalid/whiteboard/post/'+(opts.hash||''),reload(){cap.reload=true;}};
  const e={document,window,location,history:{replaceState(){cap.replaced=true;}},localStorage:{getItem:k=>{if(opts.getThrow)throw Error();return store.get(k);},setItem:(k,v)=>{if(opts.setThrow)throw Error();store.set(k,v);},removeItem:k=>{if(opts.removeThrow)throw Error();store.delete(k);}},fetch:async(u,o)=>{const body=JSON.parse(o.body);calls.push(body);let data=await (opts.reply?.(body)??session);return {ok:true,status:200,json:async()=>data};},AbortSignal:{timeout:ms=>ms},crypto:{randomUUID:()=>String(calls.length)},setTimeout:f=>{cap.timer=f;}};
@@ -61,4 +61,18 @@ test('logout without the Google script still clears the shared session',()=>{
  createPostApp(e);els.logout.listeners.click();
  assert.equal(store.has('wb-session'),false);assert.equal(store.has('wb-magic-credential'),false);assert.ok(cap.reload);
  e.window.google={accounts:{id:{disableAutoSelect(){throw Error();}}}};els.logout.listeners.click();
+});
+
+test('other-tab login and logout reflect immediately',async()=>{
+ const {e,els,store,cap}=env();createPostApp(e);
+ assert.equal(cap.ready,true);
+ store.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt'}));
+ e.window.listeners.storage({key:'wb-session'});
+ assert.equal(els.status.textContent,'ログイン済み');assert.equal(els.logout.hidden,false);
+ store.set('wb-session',JSON.stringify({endpoint:'javascript:alert(1)',viewToken:'vt'}));
+ e.window.listeners.storage({key:'wb-session'});
+ assert.equal(els.status.textContent,'ログイン済み');
+ store.delete('wb-session');
+ e.window.listeners.storage({key:'wb-session'});
+ assert.equal(els.status.textContent,'ログアウトしました');assert.equal(els.logout.hidden,true);
 });
