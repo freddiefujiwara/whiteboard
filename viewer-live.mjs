@@ -1,3 +1,4 @@
+import {jsonPost} from './transport.mjs';
 import {isHistoryId,historyId,findLocalHistory} from './history-sync.mjs';
 import {sameBoard,detachedFrom,STATUS,connectionStatus} from './viewer-history.mjs';
 
@@ -8,9 +9,7 @@ export function realtimeUrl(view){
  return u;
 }
 export function readView(io,url,view,extra){
- return io.fetch(url,{method:'POST',cache:'no-store',credentials:'omit',signal:io.AbortSignal.timeout(7000),
-  headers:{'Content-Type':'text/plain;charset=UTF-8'},
-  body:JSON.stringify({action:'read_view',token:view.realtime.viewToken,...extra})});
+ return jsonPost(io.fetch,url,{action:'read_view',token:view.realtime.viewToken,...extra},{signal:io.AbortSignal.timeout(7000)});
 }
 
 // Render timing reports. The key stays in this tab's memory; normal viewers
@@ -29,10 +28,9 @@ export function installTiming(app){
  app.reportTiming=(revision,requested,received,rendered)=>{
   const key=timingKey||view.realtime?.viewToken;
   if(!key)return;
-  const body=JSON.stringify({action:'render_timing',key,rev:revision,
-   requestedAtMs:epochMs(requested),receivedAtMs:epochMs(received),renderedAtMs:epochMs(rendered)});
-  io.fetch(io.window.BOARD_ENDPOINT,{method:'POST',mode:'no-cors',credentials:'omit',
-   headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
+  jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action:'render_timing',key,rev:revision,
+   requestedAtMs:epochMs(requested),receivedAtMs:epochMs(received),renderedAtMs:epochMs(rendered)},
+   {mode:'no-cors',keepalive:true}).catch(()=>{});
  };
 }
 

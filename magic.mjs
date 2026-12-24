@@ -1,4 +1,5 @@
 import {createScreenSession,isLoggedIn,postJson,watchBuildVersion} from './session.mjs';
+import {createGoogleLogin} from './screen-login.mjs';
 
 export function createMagicAdmin(env){
  const {document:d,window:w,location,crypto,navigator:{clipboard},setTimeout}=env;
@@ -14,13 +15,12 @@ export function createMagicAdmin(env){
    status.textContent=reason==='logout'?'このブラウザからログアウトしましたが、サーバーでの失効を確認できませんでした。':'管理者のGoogleアカウントでログインしてください。';
   },
  });
- function startLogin(){
-  if(!configured||loginRendered)return;
-  if(!w.google?.accounts?.id){setTimeout(startLogin,300);return;}
-  loginRendered=true;
-  w.google.accounts.id.initialize({client_id:w.GOOGLE_CLIENT_ID,callback:authenticate});
-  w.google.accounts.id.renderButton(login,{theme:'outline',size:'large'});
- }
+ const startLogin=createGoogleLogin({
+  getGoogle:()=>w.google,clientId:()=>w.GOOGLE_CLIENT_ID,button:()=>login,
+  callback:response=>authenticate(response),setTimeout,
+  canStart:()=>configured&&!loginRendered,
+  markStarted:()=>{loginRendered=true;},
+ });
  function refresh(){
   management.hidden=!authorized;login.hidden=Boolean(authorized);
   logout.hidden=!isLoggedIn(shared.session);

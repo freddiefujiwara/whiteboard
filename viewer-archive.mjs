@@ -2,6 +2,7 @@ import {makeEntry} from './history.mjs';
 import {historyId,syncHistoryRound,findLocalHistory} from './history-sync.mjs';
 import {historyTimeline,sameBoard,showHistoryArrows,STATUS} from './viewer-history.mjs';
 import {reconcileFallback} from './post-transport.mjs';
+import {jsonPost} from './transport.mjs';
 import {realtimeUrl,readView} from './viewer-live.mjs';
 
 // Boards this device has seen, kept in IndexedDB, and the arrows over them.
@@ -32,7 +33,7 @@ export function installArchive(app){
  const {io,view,address}=app;
  let timer=null,syncing=false;
  app.historyRequest=async(action,params)=>{
-  const r=await io.fetch(io.window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',signal:io.AbortSignal.timeout(15000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action,token:view.realtime.viewToken,...params})});
+  const r=await jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action,token:view.realtime.viewToken,...params},{signal:io.AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('history unavailable');return r.json();
  };
  app.scheduleArchive=(ms=1000)=>{
