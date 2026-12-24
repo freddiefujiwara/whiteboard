@@ -502,10 +502,17 @@ try {
     const {context: c6, page: p6} = await newPage({width: 390, height: 844});
     await p6.goto(base);
     await p6.waitForSelector('#keep-awake');
-    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ OFF');
+    assert.equal(await p6.locator('#keep-awake svg').count(), 1);
+    assert.equal(await p6.locator('#keep-awake rect').getAttribute('fill'), 'none');
+    assert.equal(await p6.locator('#keep-awake').getAttribute('aria-pressed'), 'false');
+    assert.match(await p6.locator('#keep-awake').getAttribute('title'), /通常表示中/);
     assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), undefined);
     await p6.click('#keep-awake');
-    assert.equal(await p6.locator('#keep-awake').textContent(), '☀ ON');
+    assert.equal(await p6.locator('#keep-awake rect').getAttribute('fill'), '#fbbf24');
+    assert.equal(await p6.locator('#keep-awake').getAttribute('aria-pressed'), 'true');
+    assert.match(await p6.locator('#keep-awake').getAttribute('title'), /画面常時表示中/);
+    assert.equal(await p6.evaluate(() => getComputedStyle(document.querySelector('#keep-awake')).backgroundColor), 'rgb(255, 240, 194)');
+    assert.equal(await p6.evaluate(() => { const b = document.querySelector('#keep-awake'); return b.scrollWidth <= b.clientWidth; }), true);
     assert.equal(await p6.evaluate(() => document.body.dataset.tvKeepAwake), '1');
     assert.equal(await p6.locator('#tv-keep-awake-video').count(), 0); // PC/phone: Wake Lock only
     assert.equal(await p6.evaluate(() => document.fullscreenElement), null);
@@ -736,7 +743,7 @@ try {
     }finally{await first.context.close();await second.context.close();}
   });
 
-  await check('バナー: iPhone幅で細く一段に収まり☀ON/OFFがはみ出さない',async()=>{
+  await check('バナー: iPhone幅で細く一段に収まり画面アイコンがはみ出さない',async()=>{
     const {context,page:p}=await newPage({width:390,height:844});
     try{
       const measure=()=>p.evaluate(()=>{
@@ -746,7 +753,7 @@ try {
         return {height:Math.round(hr.height),tabs,
           headerScroll:h.scrollWidth,headerClient:h.clientWidth,
           docScroll:document.documentElement.scrollWidth,
-          keepText:keep?.textContent||null,
+          keepText:keep?.textContent||null,keepFill:keep?.querySelector('rect')?.getAttribute('fill')||null,
           keepFits:keep?keep.scrollWidth<=keep.clientWidth:null,
           keepRight:keep?Math.round(keep.getBoundingClientRect().right):null};
       });
@@ -754,11 +761,11 @@ try {
       await statusIs(p,'接続中');
       let m=await measure();
       assert.equal(m.height,42);assert.ok(m.headerScroll<=m.headerClient);
-      assert.ok(m.docScroll<=390);assert.equal(m.keepText,'☀ OFF');
+      assert.ok(m.docScroll<=390);assert.equal(m.keepText,null);assert.equal(m.keepFill,'none');
       assert.equal(m.keepFits,true);assert.ok(m.keepRight<=390);
       await p.locator('#keep-awake').click();
       m=await measure();
-      assert.equal(m.keepText,'☀ ON');assert.equal(m.keepFits,true);
+      assert.equal(m.keepText,null);assert.equal(m.keepFill,'#fbbf24');assert.equal(m.keepFits,true);
       assert.ok(m.headerScroll<=m.headerClient);
       const displayTabs=m.tabs;
       await p.locator('#post-link').click();
@@ -820,20 +827,21 @@ try {
       assert.equal((await stale.json()).deleted,true);assert.equal(archives.has(currentId),false);
     }finally{await first.context.close();await second.context.close();}
   });
-  await check('履歴差し込み: 表示は変わらず▶+Nで差し込み順にプレゼンできる',async()=>{
+  await check('履歴差し込み: 表示は変わらず▶で差し込み順にプレゼンできる',async()=>{
     const {context,page:p}=await newPage({width:390,height:844},{realSse:true});
     try{
       await p.goto(base+'#magic=dummy-magic-token');
       await p.waitForFunction(()=>document.querySelector('#history-next')&&!document.querySelector('#history-next').hidden);
+      await p.waitForFunction(()=>document.querySelector('.wb-text')?.textContent);
       const liveTitle=await firstText(p);
       for(const title of ['差し込み1','差し込み2']){
         const r=await fetch(base+'realtime',{method:'POST',body:JSON.stringify({action:'insert_history',token:'dummy-view-token',board:board(Date.now(),title)})});
         assert.equal((await r.json()).inserted,true);
       }
-      await p.waitForFunction(()=>document.querySelector('#history-next')?.textContent==='▶+2');
+      await p.waitForFunction(()=>{const b=document.querySelector('#history-next');return b&&!b.disabled&&b.textContent==='▶';});
       assert.equal(await firstText(p),liveTitle);
       await p.click('#history-next');await waitText(p,'差し込み1');
-      await p.waitForFunction(()=>document.querySelector('#history-next')?.textContent==='▶+1');
+      assert.equal(await p.locator('#history-next').textContent(),'▶');
       await p.click('#history-next');await waitText(p,'差し込み2');
       assert.match(p.url(),/\/[a-f0-9]{64}$/);
       // Post screen checkbox inserts without replacing the live figure.
