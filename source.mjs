@@ -3,7 +3,7 @@ import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
-import {readSession,saveSession,readCredential,clearCredential,clearSession} from './session.mjs';
+import {createSharedSession,isLoggedIn} from './session.mjs';
 import {boardDimensions} from './board-size.mjs';
 import {reconcileFallback} from './post-transport.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
@@ -235,16 +235,22 @@ let realtime=null, sseHealthy=false;
 function showAuthed(){
  document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
 }
+const shared=createSharedSession(env,next=>{
+ if(isLoggedIn(next)&&!linked){
+  document.getElementById('login').hidden=true;showAuthed();
+  realtime=next;linked=true;last=Date.now();startAuthed();
+ }else if(!isLoggedIn(next)&&linked){
+  linked=false;location.replace(new URL(route.base,location.href).href);
+ }
+});
 async function onCredential(resp){
  status.textContent='確認中';
  try{
-  const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'auth',credential:resp.credential})});
-  const j=await r.json();
-  if(!j.ok)throw Error();
+  const session=await shared.loginGoogle(resp.credential);
   document.getElementById('login').hidden=true;showAuthed();
-  realtime=j;saveSession(localStorage,j,resp.credential);linked=true; last=Date.now();
+  realtime=session;linked=true; last=Date.now();
   startAuthed();
- }catch{if(resp.credential)clearCredential(localStorage);startLogin();status.textContent='ログイン失敗';}
+ }catch{startLogin();status.textContent='ログイン失敗';}
 }
 function connectSse(){
  if(!realtime?.endpoint)return;
@@ -282,15 +288,15 @@ kaBtn.addEventListener('click',()=>{
  renderKa();
 });
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();scheduleArchive();}});
-const saved=readSession(localStorage);
+const saved=shared.restore();
 const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
 if(magicToken&&window.BOARD_ENDPOINT){
  status.textContent='確認中';
- fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
-  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;saveSession(localStorage,j);linked=true;last=Date.now();showAuthed();startAuthed();})
+ shared.loginMagic(magicToken)
+  .then(session=>{realtime=session;linked=true;last=Date.now();showAuthed();startAuthed();})
   .catch(()=>startLogin());
-}else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();showAuthed();startAuthed();}
-else if(window.BOARD_ENDPOINT&&readCredential(localStorage))onCredential({credential:readCredential(localStorage)});
+}else if(isLoggedIn(saved)){realtime=saved;linked=true;last=Date.now();showAuthed();startAuthed();}
+else if(window.BOARD_ENDPOINT&&saved?.credential)onCredential({credential:saved.credential});
 else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='未設定';
 
 const update=document.getElementById('update-board');
@@ -365,7 +371,7 @@ async function onPopState(){
 }
 window.addEventListener('popstate',()=>enqueue(onPopState));
 
-document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}clearSession(localStorage);location.replace(new URL(route.base,location.href).href);});
+document.getElementById('logout').addEventListener('click',()=>{shared.logout();location.replace(new URL(route.base,location.href).href);});
 
 document.getElementById('pptx-save').addEventListener('click',async()=>{
  if(!currentBoard){status.textContent='図がありません';return;}
