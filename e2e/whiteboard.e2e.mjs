@@ -121,12 +121,20 @@ const server = createServer((req, res) => {
           if(j.token!=='dummy-view-token'){res.writeHead(403);res.end('{}');return;}
           archives.delete(j.id);deletedIds.add(j.id);res.end(JSON.stringify({ok:true,deleted:true}));
         } else if(j.action==='history_list'){
-          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev,inserted})=>({id,rev,...(inserted?{inserted:true}:{})})),deletedIds:(j.knownIds||[]).filter(id=>deletedIds.has(id))}));
+          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev,inserted,contentId})=>({id,rev,...(inserted?{inserted:true}:{}),...(contentId?{contentId}:{})})),deletedIds:(j.knownIds||[]).filter(id=>deletedIds.has(id))}));
         } else if(j.action==='history_put'){
-          const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||Number(j.rev)<Number(old.rev))archives.set(id,{id,rev:j.rev,board:j.board,...(j.inserted?{inserted:true}:{})});
+          const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||(!old.contentId&&Number(j.rev)<Number(old.rev)))archives.set(id,{id,rev:j.rev,board:j.board,...(j.inserted?{inserted:true}:{})});
           res.end(JSON.stringify({ok:true,entry:{id,rev:archives.get(id).rev}}));
         } else if(j.action==='history_get'){
-          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry}:{ok:false}));
+          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true}:{ok:false}));
+        } else if(j.action==='history_update'){
+          assert.equal(url.pathname,'/gas');
+          postRequests.push(j);
+          if(j.token!=='dummy-view-token'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
+          const old=archives.get(j.id);
+          if(!old||(old.contentId??old.id)!==j.expectedContentId){res.end(JSON.stringify({ok:false,error:'history conflict'}));return;}
+          const entry={...old,board:j.board,contentId:await historyId(j.board)};archives.set(j.id,entry);
+          res.end(JSON.stringify({ok:true,entry}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
           if (j.action === 'write_view') { state.counts.writes++;res.end(JSON.stringify({ok:false}));return; }
@@ -802,6 +810,26 @@ try {
       await waitText(p,'編集後の図');
     }finally{await context.close();}
   });
+  await check('上書き: 同じ履歴URLと順番で図を更新し、ライブを変えない',async()=>{
+    const old=board(1,'保存前の履歴'),id=await historyId(old),rev=String(state.rev-1),current=state.board,liveRev=state.rev;
+    archives.set(id,{id,rev,board:old});
+    const first=await newPage({width:390,height:844}), second=await newPage({width:390,height:844});
+    try{
+      const p=first.page,other=second.page;
+      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'保存前の履歴');
+      await p.locator('#edit-link').click();await p.waitForSelector('#save-history:enabled');
+      const editor=p.url(),json=JSON.parse(await p.locator('#json').inputValue());
+      json.objects.find(o=>o.id==='title').text='保存後の履歴';
+      await p.locator('#json').fill(JSON.stringify(json));
+      await p.locator('#save-history').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.startsWith('同じURLで履歴を保存しました'));
+      if(process.env.WHITEBOARD_EDIT_SCREENSHOT)await p.screenshot({path:process.env.WHITEBOARD_EDIT_SCREENSHOT});
+      assert.equal(p.url(),editor);assert.equal(archives.get(id).rev,rev);assert.equal(state.rev,liveRev);assert.equal(state.board,current);
+      await p.goBack();await waitText(p,'保存後の履歴');assert.equal(new URL(p.url()).pathname,'/whiteboard/'+id);
+      await other.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(other,'保存後の履歴');
+      assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
+    }finally{archives.delete(id);await first.context.close();await second.context.close();}
+  });
   await check('削除: 編集の右に表示、最新図を削除すると一つ前が最新になり別端末も復活させない',async()=>{
     const revision=Math.max(Date.now(),state.rev+2);
     const prior=board(revision-1,'削除後の最新図'),current=board(revision,'削除する図');
@@ -826,6 +854,24 @@ try {
       const stale=await fetch(base+'gas',{method:'POST',body:JSON.stringify({action:'history_put',token:'dummy-view-token',rev:String(revision),board:current})});
       assert.equal((await stale.json()).deleted,true);assert.equal(archives.has(currentId),false);
     }finally{await first.context.close();await second.context.close();}
+  });
+  await check('最新図を削除すると、編集済みの一つ前の図が表示され、元の個別URLも残る',async()=>{
+    const revision=Math.max(Date.now(),state.rev+2);
+    const original=board(revision-1,'前の履歴の元の内容'),edited=board(revision-1,'前の履歴の修正後'),live=board(revision,'削除する最新図');
+    const [id,contentId,liveId]=await Promise.all([original,edited,live].map(b=>historyId(b)));
+    archives.set(id,{id,rev:String(revision-1),board:edited,contentId});
+    archives.set(liveId,{id:liveId,rev:String(revision),board:live});
+    state.rev=revision;state.board=live;
+    const first=await newPage(),second=await newPage();
+    try{
+      await first.page.goto(base+'#magic=dummy-magic-token');await waitText(first.page,'削除する最新図');
+      first.page.once('dialog',dialog=>dialog.accept());await first.page.click('#delete-board');
+      await waitText(first.page,'前の履歴の修正後');
+      assert.equal(await historyId(state.board),contentId);assert.ok(deletedIds.has(liveId));
+      assert.equal(archives.get(id).rev,String(revision-1));assert.equal(archives.get(id).contentId,contentId);
+      await second.page.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(second.page,'前の履歴の修正後');
+      assert.equal(new URL(second.page.url()).pathname,'/whiteboard/'+id);
+    }finally{archives.delete(id);archives.delete(contentId);await first.context.close();await second.context.close();}
   });
   await check('履歴差し込み: 表示は変わらず▶で差し込み順にプレゼンできる',async()=>{
     const {context,page:p}=await newPage({width:390,height:844},{realSse:true});

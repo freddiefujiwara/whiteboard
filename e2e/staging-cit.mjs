@@ -17,6 +17,7 @@
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {historyId} from '../history-sync.mjs';
+import {createBusyRetry} from './staging-mutation.mjs';
 
 const stagingUrl = new URL(
   process.env.STAGING_URL || 'https://freddiefujiwara.com/whiteboard/staging/');
@@ -45,28 +46,36 @@ if (process.env.PROD_BOARD_ENDPOINT) {
     'staging GAS endpoint must differ from the production endpoint');
 }
 
-// All API calls go to the staging GAS endpoint only. GAS occasionally drops
-// a chunked response, so retry a few times; every call here is either a read
-// or an idempotent dummy-board write.
+// Reads may retry transport failures. A write with an unknown response is
+// never replayed: the request may already have advanced the live revision.
+async function apiOnce(body) {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (res.status !== 200) throw Error('staging GAS must return 200');
+  return res.json();
+}
 async function api(body) {
-  let lastError;
   for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {'Content-Type': 'text/plain;charset=UTF-8'},
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30000),
-      });
-      const json = await res.json();
-      assert.equal(res.status, 200, 'staging GAS must return 200');
-      return json;
-    } catch (error) {
-      lastError = error;
+    try { return await apiOnce(body); }
+    catch {
+      if (attempt === 3) throw Error('staging GAS read failed');
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
   }
-  throw lastError;
+}
+async function writeOnce(body, operation, step) {
+  try { return await apiOnce(body); }
+  catch { throw Error(`${operation} failed at ${step}: request outcome unknown; not retried`); }
+}
+const oneBusyRetry = createBusyRetry({onBusy(operation, step) {
+  console.log(`retry - ${operation} at ${step}: busy; retrying once`);
+}});
+function writeFixture(body, operation, step) {
+  return oneBusyRetry(value => writeOnce(value, operation, step), body, operation, step);
 }
 
 const text = (id, x, y, w, h, value, color = '#111111') =>
@@ -85,6 +94,15 @@ const dummyBoard = (title, sub) => ({
 const boardV1 = dummyBoard('CIT staging board', `staging only / run ${runId} / revision 1`);
 const boardV2 = dummyBoard('CIT staging board updated', `staging only / run ${runId} / revision 2`);
 const titleOf = board => board.objects.find(o => o.id === 'title')?.text;
+
+// Never write a response, request, exception, or credential to the CI log.
+// Report only a known rejection label and which synthetic fixture step failed.
+const safeApiErrors = new Set(['busy', 'forbidden', 'invalid request', 'invalid revision']);
+function assertStageOk(result, operation, step) {
+  if (result?.ok === true) return;
+  const reason = safeApiErrors.has(result?.error) ? result.error : 'unclassified response';
+  assert.fail(`${operation} failed at ${step}: ${reason}`);
+}
 
 // Authenticate against the staging GAS only. The returned realtime endpoint
 // is treated as production and must never be contacted by this CIT.
@@ -105,19 +123,19 @@ console.log('ok - staging rejects anonymous, magic-link and viewing sessions for
 const original = await api({action: 'read', token: magicToken});
 assert.equal(original.ok, true, 'staging board read must succeed');
 
-async function saveAndArchive(board) {
-  const saved = await api({key: magicToken, board});
-  assert.equal(saved.ok, true, 'staging board save must succeed');
+async function saveAndArchive(board, step) {
+  const saved = await writeFixture({key: magicToken, board}, 'staging board save', step);
+  assertStageOk(saved, 'staging board save', step);
   assert.match(saved.rev, /^\d+$/, 'save must return a numeric revision');
   const read = await api({action: 'read', token: magicToken});
   assert.equal(read.ok, true);
   assert.equal(read.rev, saved.rev, 'read must return the saved revision');
   assert.equal(titleOf(read.board), titleOf(board),
     'read must return the saved board');
-  const archived = await api({
+  const archived = await writeFixture({
     action: 'history_put', token: session.viewToken, rev: saved.rev, board,
-  });
-  assert.equal(archived.ok, true, 'history_put must succeed');
+  }, 'history_put', step);
+  assertStageOk(archived, 'history_put', step);
   assert.equal(archived.entry?.id, await historyId(board),
     'history_put must archive under the board hash id');
   return saved.rev;
@@ -149,7 +167,7 @@ if (process.env.EXPECTED_STAGING_BUILD) {
 const browser = await chromium.launch();
 const unexpected = [];
 try {
-  const rev1 = await saveAndArchive(boardV1);
+  const rev1 = await saveAndArchive(boardV1, 'first A');
   console.log(`ok - dummy board saved to staging GAS (rev ${rev1}) and read back`);
 
   const context = await browser.newContext({viewport: {width: 1280, height: 800}});
@@ -187,7 +205,7 @@ try {
   assert.equal(await page.title(), 'ホワイトボード');
   console.log('ok - saved dummy board is shown on staging via the real API');
 
-  const rev2 = await saveAndArchive(boardV2);
+  const rev2 = await saveAndArchive(boardV2, 'B');
   assert.ok(Number(rev2) > Number(rev1), 'new save must advance the revision');
   await openBoard(boardV2);
   console.log(`ok - new staging revision (rev ${rev2}) is shown`);
@@ -198,7 +216,7 @@ try {
     titleOf(boardV2), {timeout: 30000});
   console.log('ok - reload reproduces the same staging board');
 
-  const rev3 = await saveAndArchive(boardV1);
+  const rev3 = await saveAndArchive(boardV1, 'repeat A');
   assert.ok(Number(rev3) > Number(rev2), 're-save must advance the revision');
   await openBoard(boardV1);
   console.log(`ok - re-saved board (rev ${rev3}) is shown again`);
@@ -220,8 +238,8 @@ try {
   await browser.close();
   // Restore the staging board that was there before the CIT.
   if (original.board) {
-    const restored = await api({key: magicToken, board: original.board});
-    assert.equal(restored.ok, true, 'staging board restore must succeed');
+    const restored = await writeOnce({key: magicToken, board: original.board}, 'staging board restore', 'cleanup');
+    assertStageOk(restored, 'staging board restore', 'cleanup');
     console.log('ok - original staging board restored');
   }
 }

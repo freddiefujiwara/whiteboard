@@ -24,6 +24,7 @@ export async function request(fetch,AbortSignal,url,body,timeout=30000){
  if(!res.ok)throw Error('通信に失敗しました');
  const data=await res.json();
  if(data?.ok===false){
+  if(data.error==='history conflict')throw new RejectedPost('別の画面で先に保存されています。入力内容を控えてから開き直してください');
   if(data.error==='busy')throw Error('一時的に混雑しています');
   throw new RejectedPost('投稿先に拒否されました');
  }

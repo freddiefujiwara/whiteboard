@@ -1,4 +1,4 @@
-import {historyId,syncHistoryRound,boardRoute} from './history-sync.mjs';
+import {historyId,syncHistoryRound,boardRoute,entryId,editedEntryId} from './history-sync.mjs';
 import {detachedFrom,STATUS,viewStatus} from './viewer-history.mjs';
 import {request} from './post-transport.mjs';
 
@@ -11,23 +11,28 @@ export function installDisplay(app){
   view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;
   ui.editLink.href=address.page('post/'+(id??'')).href;
  };
- function updateLink(board){
+ function updateLink(board,archiveId){
   app.setCurrentId(null);
-  if(app.historyEnabled)historyId(board,env.crypto).then(id=>{
-   if(view.currentBoard===board){app.setCurrentId(id);if(!view.urlPushPending)address.showBoard(id,false);}
+  if(app.historyEnabled)Promise.resolve(archiveId??historyId(board,env.crypto)).then(id=>{
+   if(view.currentBoard===board){
+    app.setCurrentId(id);
+    if(!view.urlPushPending)address.showBoard(id,false);
+   }
   }).catch(()=>{});
  }
- app.draw=async scene=>{
+ app.draw=async (scene,archiveId=null)=>{
   const {dimensions,objects}=renderer.prepare(scene);
   const list=await objects;
-  view.currentBoard=scene;renderer.paint(scene,dimensions,list);
-  updateLink(scene);app.refreshArrows();
+  view.currentBoard=scene;view.currentArchiveId=archiveId;renderer.paint(scene,dimensions,list);
+  updateLink(scene,archiveId);app.refreshArrows();
  };
+ app.liveAlias=id=>id&&id===view.liveArchiveCollision;
+ app.pointAtLive=(push=false)=>address.showBoard(app.liveAlias(view.currentId)?null:view.currentId,push);
  // Show the live board and point the address at it.
  app.showLive=async()=>{
   await app.draw(view.liveBoard);
   app.setCurrentId(await historyId(view.liveBoard,env.crypto));
-  address.showBoard(view.currentId,false);
+  app.pointAtLive();
  };
 }
 
@@ -42,30 +47,31 @@ export function installNavigation(app){
   const target=Math.min(Math.max(index+delta,0),view.entries.length-1);
   if(target===index)return;
   view.urlPushPending=true;
-  await app.draw(view.entries[target].board);
-  view.historyMode=detachedFrom(view.entries[target].board,view.liveBoard);app.showViewStatus();
-  if(app.historyEnabled){app.setCurrentId(await historyId(view.entries[target].board,env.crypto));address.showBoard(view.currentId,true);}
+  const entry=view.entries[target];
+  await app.draw(entry.board,editedEntryId(entry));
+  view.historyMode=Boolean(entry.contentId)||detachedFrom(entry.board,view.liveBoard);app.showViewStatus();
+  if(app.historyEnabled){app.setCurrentId(await entryId(entry,env.crypto));if(view.historyMode)address.showBoard(view.currentId,true);else app.pointAtLive(true);}
   view.urlPushPending=false;
   await app.refreshArrows();
  });
  // Browser back/forward moves between individual figure URLs.
  async function onPopState(){
   const id=boardRoute(io.location).id;
-  if(id&&id===view.currentId)return;
+  if(id&&id===view.currentId&&(view.currentArchiveId||!app.liveAlias(id)))return;
   await app.historySaved();await app.refreshArrows();
   if(!id){
    if(view.entries.length){
-    await app.draw(view.entries[0].board);
-    if(app.historyEnabled)app.setCurrentId(await historyId(view.entries[0].board,env.crypto));
+    if(view.liveBoard)await app.showLive();
+    else{const entry=view.entries[0];await app.draw(entry.board,editedEntryId(entry));if(app.historyEnabled)app.setCurrentId(await entryId(entry,env.crypto));}
     view.historyMode=!view.liveBoard;app.showViewStatus();await app.refreshArrows();
    }
    return;
   }
   if(app.historyEnabled){
-   for(let i=0;i<view.entries.length;i++){
-    if(await historyId(view.entries[i].board,env.crypto)===id){
-     await app.draw(view.entries[i].board);app.setCurrentId(id);
-     view.historyMode=detachedFrom(view.entries[i].board,view.liveBoard);app.showViewStatus();await app.refreshArrows();return;
+   for(const entry of view.entries){
+    if((entry.contentId||!app.liveAlias(id))&&await entryId(entry,env.crypto)===id){
+     await app.draw(entry.board,editedEntryId(entry));app.setCurrentId(id);
+     view.historyMode=Boolean(entry.contentId)||detachedFrom(entry.board,view.liveBoard);app.showViewStatus();await app.refreshArrows();return;
     }
    }
   }
@@ -85,7 +91,7 @@ export function installDelete(app){
   // Reconcile tombstones first so the previous figure cannot be a deleted one.
   await syncHistoryRound(app.historyStore,app.historyRequest);
   for(const entry of await app.historyStore.list()){
-   if(await historyId(entry.board,env.crypto)!==id)return entry.board;
+   if(await entryId(entry,env.crypto)!==id&&await historyId(entry.board,env.crypto)!==id)return entry.board;
   }
   throw Error('最後の図は削除できません');
  }
@@ -100,11 +106,16 @@ export function installDelete(app){
     await app.historySaved();
     const current=await request(io.fetch,io.AbortSignal,view.realtime.endpoint,{action:'read_view',token:view.realtime.viewToken});
     const liveId=await historyId(current.board,env.crypto);
-    const replacement=id===liveId?await replacementFor(id):undefined;
-    const prepared=await request(io.fetch,io.AbortSignal,view.realtime.endpoint,{action:'prepare_history_delete',token:view.realtime.viewToken,id,expectedRev:current.rev,...(replacement?{board:replacement}:{})});
+    const listing=await app.historyRequest('history_list',{});
+    if(!listing.ok||!Array.isArray(listing.entries))throw Error('共有履歴を確認できません');
+    const archive=listing.entries.find(entry=>entry.id===id);
+    const archiveOnly=Boolean(archive?.contentId);
+    if(archiveOnly&&!view.currentArchiveId&&archive.contentId!==liveId&&id===liveId)throw Error('履歴を開いてから削除してください');
+    const replacement=!archiveOnly&&id===liveId?await replacementFor(id):undefined;
+    const prepared=archiveOnly?{}:await request(io.fetch,io.AbortSignal,view.realtime.endpoint,{action:'prepare_history_delete',token:view.realtime.viewToken,id,expectedRev:current.rev,...(replacement?{board:replacement}:{})});
     const result=await app.historyRequest('history_delete',{id});
     if(!result.ok||result.deleted!==true)throw Error('共有履歴の削除に失敗しました');
-    for(const entry of await app.historyStore.list())if(await historyId(entry.board,env.crypto)===id)await app.historyStore.remove(entry.hash);
+    for(const entry of await app.historyStore.list())if(await entryId(entry,env.crypto)===id)await app.historyStore.remove(entry.hash);
     if(prepared.replaced){
      view.liveBoard=replacement;view.rev=prepared.rev;
      io.document.body.dataset.revision=view.rev;app.saveHistory(view.liveBoard,view.rev);
@@ -125,7 +136,7 @@ export function installBannerActions(app){
   const board=view.currentBoard;
   if(!board){app.setStatus('図がありません');return;}
   // Use the displayed board's URL ID, never the address bar's query or fragment.
-  const id=await historyId(board,env.crypto).catch(()=>null);
+  const id=view.currentArchiveId??await historyId(board,env.crypto).catch(()=>null);
   try{await env.saveBoardAsPptx(board,env.PptxGenJS,id?`${id}.pptx`:undefined);app.setStatus('保存しました');}
   catch{app.setStatus('保存失敗');}
  });

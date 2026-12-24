@@ -3,7 +3,7 @@ import {validatePost,request,publish,insertHistory} from './post-transport.mjs';
 import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 import {createGoogleLogin} from './screen-login.mjs';
 import {createHistoryStore} from './history.mjs';
-import {findLocalHistory,historyId,isHistoryId} from './history-sync.mjs';
+import {findLocalHistory,historyId,isHistoryId,checkedSnapshot} from './history-sync.mjs';
 export function renderPreview(doc,holder,board){
  const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
  const {width,height}=boardDimensions(board);
@@ -23,33 +23,40 @@ export function renderPreview(doc,holder,board){
 }
 export function createPostApp(env){
  const {document:d,window:w,location,history,fetch,AbortSignal,crypto,setTimeout}=env;
- const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout'),insertBox=get('insert-history');
- let session=null,board=null,inFlight=false,attempt=null,editLoaded=false;
+ const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout'),insertBox=get('insert-history'),saveButton=get('save-history'),savePanel=get('history-save-panel');
+ let session=null,board=null,inFlight=false,attempt=null,editLoaded=false,loadingEdit=false,editContentId=null;
  const editId=(()=>{const fromPath=location.pathname.match(/\/post\/([a-f0-9]{64})\/?$/)?.[1];const fromQuery=new URLSearchParams(location.search??'').get('id');return isHistoryId(fromPath)?fromPath:isHistoryId(fromQuery)?fromQuery:null;})();
  const gateway=w.BOARD_ENDPOINT;
- const refresh=()=>{button.disabled=!session||!board||inFlight;input.disabled=inFlight;};
- // /post/<board hash>: put the displayed figure's JSON into the editor.
- // Local history first (the live board is saved there), then GAS history.
+ const refresh=()=>{
+  const unavailable=!session||!board||inFlight||loadingEdit;
+  button.disabled=unavailable;input.disabled=inFlight||loadingEdit;
+  savePanel.hidden=!editContentId;saveButton.disabled=unavailable||!editContentId;
+ };
+ // A shared snapshot is authoritative. Local-only figures can still be copied
+ // to a new post, but require a shared history entry before in-place editing.
  const loadEdit=async()=>{
-  editLoaded=true;
+  editLoaded=true;loadingEdit=true;refresh();
   const u=new URL(location.href);
   if(u.searchParams.has('id')){u.searchParams.delete('id');history.replaceState(null,'',u.pathname.replace(/\/?$/,'/')+editId+u.search);}
   status.textContent='図を読み込み中…';
   try{
    let found=null;
-   if(env.indexedDB&&crypto?.subtle){
-    const entry=await findLocalHistory(createHistoryStore(env.indexedDB),editId).catch(()=>null);
-    found=entry?.board??null;
+   try{
+    const result=await request(fetch,AbortSignal,gateway,{action:'history_get',token:session.viewToken,id:editId,edit:true});
+    const entry=await checkedSnapshot(result.entry,editId,crypto);
+    found=entry.board;
+    if(result.editable===true)editContentId=entry.contentId??editId;
+   }catch{
+    if(env.indexedDB&&crypto?.subtle){
+     const entry=await findLocalHistory(createHistoryStore(env.indexedDB),editId).catch(()=>null);
+     found=entry?.board??null;
+    }
    }
-   if(!found){
-    const result=await request(fetch,AbortSignal,gateway,{action:'history_get',token:session.viewToken,id:editId});
-    if(result.entry?.id!==editId)throw Error('not found');
-    found=result.entry.board;
-   }
-   input.value=JSON.stringify(found,null,2);
-   validate();
-   if(board)status.textContent='編集中：保存すると新しい図になります';
+   if(!found)throw Error('not found');
+   input.value=JSON.stringify(found,null,2);validate();
+   if(board)status.textContent=editContentId?'編集中：同じURLで履歴を保存できます':'編集中：同じURLでは保存できません';
   }catch{status.textContent='図を取得できません';}
+  finally{loadingEdit=false;refresh();}
  };
  const shared=createScreenSession(env,{
   show(next,reason){
@@ -80,8 +87,19 @@ export function createPostApp(env){
   refresh();
  };
  input.addEventListener('input',validate);
+ saveButton.addEventListener('click',async()=>{
+  if(!session||!board||!editContentId||inFlight||loadingEdit)return;
+  inFlight=true;refresh();status.textContent='履歴を保存中…';
+  try{
+   const contentId=await historyId(board,crypto);
+   const {entry}=await request(fetch,AbortSignal,gateway,{action:'history_update',token:session.viewToken,id:editId,expectedContentId:editContentId,board});
+   if(entry?.id!==editId||(entry.contentId??entry.id)!==contentId)throw Error('保存内容を確認できません');
+   editContentId=contentId;status.textContent='同じURLで履歴を保存しました';
+  }catch(e){status.textContent='履歴を保存できません：'+e.message;}
+  finally{inFlight=false;refresh();}
+ });
  button.addEventListener('click',async()=>{
-  if(!session||!board||inFlight)return;
+  if(!session||!board||inFlight||loadingEdit)return;
   const normalized=JSON.stringify(board);
   if(attempt?.normalized!==normalized)attempt={normalized,postId:crypto.randomUUID(),submittedAt:Date.now()};
   inFlight=true;refresh();const inserting=Boolean(insertBox?.checked);status.textContent=inserting?'履歴へ差し込み中…':'通常配信へ投稿中…';
@@ -94,7 +112,7 @@ export function createPostApp(env){
    attempt=null;
    if(!result.superseded&&crypto?.subtle){
     const id=await historyId(board,crypto).catch(()=>null);
-    if(id){const u=new URL(location.href);u.search='';history.replaceState(null,'',u.pathname.replace(/\/post\/(?:[a-f0-9]{64})?\/?$/,'/post/')+id);}
+    if(id){if(id!==editId)editContentId=null;const u=new URL(location.href);u.search='';history.replaceState(null,'',u.pathname.replace(/\/post\/(?:[a-f0-9]{64})?\/?$/,'/post/')+id);}
    }
   }catch(e){status.textContent='投稿結果を確認できません：'+e.message+'。同じ内容で再試行できます。';}
   finally{inFlight=false;refresh();}

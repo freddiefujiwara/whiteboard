@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {historyId,historyBoardJson,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl,isHistoryId} from '../history-sync.mjs';
+import {historyId,historyBoardJson,syncHistoryRound,findLocalHistory,snapshotRecord,checkedSnapshot,boardRoute,individualBoardUrl,isHistoryId} from '../history-sync.mjs';
 import {makeEntry,pruneEntries} from '../history.mjs';
 const board=(label,orientation)=>({schema:1,demo:true,...(orientation?{orientation}:{}),objects:[{type:'text',id:'t',x:1,y:2,w:3,h:4,text:label}]});
 const entry=(label,rev)=>makeEntry(board(label),rev,100);
@@ -54,4 +54,33 @@ test('inserted flag propagates both ways',async()=>{
  const b=local([]);
  await syncHistoryRound(b,async(action)=>action==='history_list'?{ok:true,entries:[{id:remoteId,rev:'9',inserted:true}]}:{ok:true,entry:{id:remoteId,rev:'9',inserted:true,board:board('R')}});
  assert.equal((await b.list())[0].inserted,true);
+});
+
+
+test('an edited reference replaces an original in cache and does not merge equal content at a second URL',async()=>{
+ const first=entry('original',10),same=entry('same content',8),id=await historyId(first.board),contentId=await historyId(same.board);
+ const second={id:contentId,rev:'8',board:same.board};
+ const before={id,rev:'10',board:first.board};let meta={...before,board:same.board,contentId,inserted:true};
+ const cache=local([first,same]),updates=[],calls=[];
+ const req=async(action,p)=>{
+  calls.push(action);
+  if(action==='history_get')return {ok:true,entry:p.id===id?meta:second};
+  if(action==='history_list')return {ok:true,entries:meta?[meta,second]:[second]};
+  throw Error('Should not upload');
+ };
+ await syncHistoryRound(cache,req,undefined,r=>updates.push(r));
+ assert.deepEqual(calls,['history_list','history_get']);assert.equal(updates.length,1);
+ assert.equal((await findLocalHistory(cache,id)).contentId,contentId);
+ assert.equal((await findLocalHistory(cache,contentId)).contentId,undefined);
+ assert.deepEqual((await cache.list()).map(e=>e.title),['same content','same content']);
+ calls.length=0;
+ await cache.merge(first);await syncHistoryRound(cache,req);
+ assert.deepEqual(calls,['history_list']);assert.equal((await cache.list()).length,2);
+ assert.equal((await findLocalHistory(cache,id)).title,'same content');
+ meta=null;await syncHistoryRound(cache,req);assert.equal(await findLocalHistory(cache,id),null);
+ await assert.rejects(checkedSnapshot({...before,contentId:'bad'},id),/invalid history snapshot/);
+ await assert.rejects(syncHistoryRound(cache,async()=>({ok:true,entries:[{id,contentId:'bad'}]})),/invalid history ID/);
+ const discovered=local([]);meta={...before,contentId,board:same.board};
+ await syncHistoryRound(discovered,req);assert.equal((await discovered.list()).length,2);
+ assert.equal(snapshotRecord(meta,1).hash,id);
 });
