@@ -658,6 +658,44 @@ try {
     }finally{await first.context.close();await second.context.close();}
   });
 
+  await check('バナー: iPhone幅で細く一段に収まり☀ON/OFFがはみ出さない',async()=>{
+    const {context,page:p}=await newPage({width:390,height:844});
+    try{
+      const measure=()=>p.evaluate(()=>{
+        const h=document.querySelector('header'),hr=h.getBoundingClientRect();
+        const keep=document.querySelector('#keep-awake');
+        const tabs=[...document.querySelectorAll('.wb-tabs .tab')].map(a=>Math.round(a.getBoundingClientRect().width));
+        return {height:Math.round(hr.height),tabs,
+          headerScroll:h.scrollWidth,headerClient:h.clientWidth,
+          docScroll:document.documentElement.scrollWidth,
+          keepText:keep?.textContent||null,
+          keepFits:keep?keep.scrollWidth<=keep.clientWidth:null,
+          keepRight:keep?Math.round(keep.getBoundingClientRect().right):null};
+      });
+      await p.goto(base+'#magic=dummy-magic-token');
+      await statusIs(p,'接続中');
+      let m=await measure();
+      assert.equal(m.height,42);assert.ok(m.headerScroll<=m.headerClient);
+      assert.ok(m.docScroll<=390);assert.equal(m.keepText,'☀ OFF');
+      assert.equal(m.keepFits,true);assert.ok(m.keepRight<=390);
+      await p.locator('#keep-awake').click();
+      m=await measure();
+      assert.equal(m.keepText,'☀ ON');assert.equal(m.keepFits,true);
+      assert.ok(m.headerScroll<=m.headerClient);
+      const displayTabs=m.tabs;
+      await p.locator('#post-link').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      m=await measure();
+      assert.equal(m.height,42);assert.deepEqual(m.tabs,displayTabs);
+      assert.ok(m.headerScroll<=m.headerClient);assert.ok(m.docScroll<=390);
+      await p.getByRole('link',{name:'マジックリンク管理'}).click();
+      await p.waitForSelector('#dummy-login');
+      m=await measure();
+      assert.equal(m.height,42);assert.deepEqual(m.tabs,displayTabs);
+      assert.ok(m.headerScroll<=m.headerClient);assert.ok(m.docScroll<=390);
+    }finally{await context.close();}
+  });
+
   await check('編集: 表示中の図を/post/<ハッシュ>で開いて保存すると新しい図になる',async()=>{
     const {context,page:p}=await newPage({width:390,height:844});
     try{
