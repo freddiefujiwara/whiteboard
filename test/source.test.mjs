@@ -8,7 +8,7 @@ const board={schema:1,demo:true,objects:[
  {id:'l',type:'line',x:0,y:60,w:100,h:2,color:'#333333'},
  {id:'i',type:'image',x:0,y:70,w:40,h:20,color:'#000000',src:'data:image/png;base64,AAAA'},
 ]};
-const flush=async()=>{for(let i=0;i<10;i++)await Promise.resolve();};
+const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 
 function makeEnv(opts={}){
  const els={};
@@ -609,7 +609,7 @@ test('history arrows: navigate, background sync, retry',async()=>{
  await e4.els['history-prev'].listeners.click();await flush();
  assert.equal(texts(e4)[0],'古い図');
  assert.equal(e4.els.status.textContent,'履歴表示中');
- // overlapping syncs: older sync finishing must not clear newer pending
+ // rapid navigation: serialize writes so an older request cannot publish last
  const resolvers=[];
  const env5=makeEnv({indexedDB,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env5.fetch=async(url,o)=>{
@@ -619,8 +619,9 @@ test('history arrows: navigate, background sync, retry',async()=>{
  await env5.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'次の図')})});await flush();
  const p1=env5.els['history-prev'].listeners.click();await flush();
  const p2=env5.els['history-next'].listeners.click();await flush();
- assert.equal(resolvers.length,2);
+ assert.equal(resolvers.length,1);
  resolvers[0]();await flush();
+ assert.equal(resolvers.length,2);
  resolvers[1]();await flush();
  await p1;await p2;
 });
@@ -650,4 +651,38 @@ test('landscape and portrait boards fit both viewport orientations and retain te
  assert.equal(app.getState().currentBoard.orientation,'portrait');
  await app.draw(scene(undefined));
  assert.equal(env.canvas.vp[0],Math.min(1280/1200,720/675));
+});
+
+
+test('history navigation keeps the displayed cursor through an SSE acknowledgement and rapid next',async()=>{
+ const {makeEntry}=await import('../history.mjs');
+ const boards=[tb(1,'A'),tb(2,'B'),tb(3,'C')];
+ const data=new Map(boards.map((b,i)=>{const e=makeEntry(b,i+1,10-i);return [e.hash,e];}));
+ const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
+ const store={getAll:()=>request([...data.values()]),put:e=>{data.set(e.hash,e);return request(e.hash);},delete:h=>{data.delete(h);return request();}};
+ const db={transaction:()=>({objectStore:()=>store})};
+ const idb={open:()=>{const r={result:db};queueMicrotask(()=>r.onsuccess());return r;}};
+ const env=makeEnv({indexedDB:idb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ let complete;const writes=[];
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);
+  if(j.action==='write_view'){writes.push(j.board);return new Promise(resolve=>complete=resolve);}
+  if(j.action==='render_timing')return {ok:true};
+  return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};
+ };
+ const app=createApp(env);await flush();await flush();
+ assert.equal(texts(env)[0],'C','stale startup response cannot displace newest stored revision');
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'B');
+ await env.es.onmessage({data:JSON.stringify({rev:'4',board:boards[1]})});
+ assert.equal(texts(env)[0],'B');assert.equal(env.els.status.textContent,'履歴表示中');
+ await app.poll();env.es.onopen();assert.equal(env.els.status.textContent,'履歴表示中');
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'A');
+ assert.equal(writes.length,1);
+ complete({ok:true,json:async()=>({ok:true,rev:'4'})});await flush();
+ assert.equal(writes.length,2);assert.equal(writes[1].objects[1].text,'A');
+ await env.es.onmessage({data:JSON.stringify({rev:'5',board:boards[0]})});
+ complete({ok:true,json:async()=>({ok:true,rev:'5'})});await flush();
+ assert.equal(data.size,3);assert.equal(texts(env)[0],'A');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'B');
+ complete({ok:true,json:async()=>({ok:true,rev:'6'})});await flush();
 });

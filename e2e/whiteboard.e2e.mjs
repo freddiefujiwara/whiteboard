@@ -395,11 +395,26 @@ try {
     await c6.close();
   });
 
-  await check('左右矢印で前の版へすぐ戻り裏で同期する', async () => {
+  await check('リロード時に古い配信で表示を戻さず、左右矢印で1版ずつ移動する', async () => {
+    // Reproduce the phone recording: latest SSE, old fallback after reload,
+    // then history navigation while an older board is echoed back.
+    const a=board(100,'履歴A'),b=board(101,'履歴B'),c=board(102,'履歴C');
+    await emit(100,a);await waitText(page,'履歴A');
+    await emit(101,b);await waitText(page,'履歴B');
+    await emit(102,c);await waitText(page,'履歴C');
+    await page.waitForFunction(async()=>{
+      const db=await new Promise((resolve,reject)=>{const q=indexedDB.open('whiteboard-history',1);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+      try{const values=await new Promise((resolve,reject)=>{const q=db.transaction('boards','readonly').objectStore('boards').getAll();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});return values.some(e=>e.rev==='102');}
+      finally{db.close();}
+    });
+    state.rev=100;state.board=a;
+    await page.reload();await waitText(page,'履歴C');
     await page.waitForSelector('#history-prev:not([hidden])');
-    await page.click('#history-prev');
+    await page.click('#history-prev');await waitText(page,'履歴B');
     await statusIs(page, '履歴表示中');
-    await page.click('#history-next');
+    await page.click('#history-prev');await waitText(page,'履歴A');
+    await page.click('#history-next');await waitText(page,'履歴B');
+    await page.click('#history-next');await waitText(page,'履歴C');
     await statusIs(page, '履歴表示中');
   });
 
