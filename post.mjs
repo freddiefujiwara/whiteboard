@@ -1,5 +1,6 @@
 import {boardDimensions} from './board-size.mjs';
 import {validatePost,request,publish} from './post-transport.mjs';
+import {readSession,saveSession,readCredential,clearCredential,clearSession} from './session.mjs';
 export function renderPreview(doc,holder,board){
  const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
  const {width,height}=boardDimensions(board);
@@ -23,14 +24,14 @@ export function createPostApp(env){
  let session=null,board=null,inFlight=false,attempt=null;
  const gateway=w.BOARD_ENDPOINT;
  const refresh=()=>{button.disabled=!session||!board||inFlight;input.disabled=inFlight;};
- const setSession=s=>{
+ const setSession=(s,credential)=>{
   if(!s?.viewToken||typeof s.endpoint!=='string'||!/^https?:\/\//.test(s.endpoint))throw Error('認証に失敗しました');
-  session=s;try{localStorage.setItem('wb-session',JSON.stringify(s));}catch{}
+  session=s;saveSession(localStorage,s,credential);
   login.hidden=true;logout.hidden=false;status.textContent='ログイン済み';refresh();
  };
  const authenticate=async body=>{
-  try{setSession(await request(fetch,AbortSignal,gateway,body));if(body.action==='magic'){const u=new URL(location.href);u.hash='';history.replaceState(null,'',u.pathname+u.search);}}
-  catch{status.textContent='ログイン失敗';startLogin();}
+  try{setSession(await request(fetch,AbortSignal,gateway,body),body.credential);if(body.action==='magic'){const u=new URL(location.href);u.hash='';history.replaceState(null,'',u.pathname+u.search);}}
+  catch{if(body.credential)clearCredential(localStorage);status.textContent='ログイン失敗';startLogin();}
  };
  const startLogin=()=>{
   if(!gateway||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';return;}
@@ -59,13 +60,14 @@ export function createPostApp(env){
   }catch(e){status.textContent='投稿結果を確認できません：'+e.message+'。同じ内容で再試行できます。';}
   finally{inFlight=false;refresh();}
  });
- logout.addEventListener('click',()=>{try{localStorage.removeItem('wb-session');w.google?.accounts?.id?.disableAutoSelect();}catch{}location.reload();});
+ logout.addEventListener('click',()=>{clearSession(localStorage);try{w.google?.accounts?.id?.disableAutoSelect();}catch{}location.reload();});
  refresh();
  const magic=new URLSearchParams(location.hash.slice(1)).get('magic');
  if(magic&&gateway)authenticate({action:'magic',token:magic});
  else{
-  try{const saved=JSON.parse(localStorage.getItem('wb-session')||'null');if(saved)setSession(saved);else startLogin();}
-  catch{startLogin();}
+  const saved=readSession(localStorage);
+  if(saved?.endpoint&&saved?.viewToken){try{setSession(saved);}catch{startLogin();}}
+  else{const credential=readCredential(localStorage);if(credential&&gateway)authenticate({action:'auth',credential});else startLogin();}
  }
  return {validate,authenticate,refresh};
 }
