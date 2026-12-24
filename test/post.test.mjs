@@ -20,7 +20,7 @@ test('renders safe native preview of all board shapes',()=>{
 });
 test('auth, validation, direct publish, logout and no duplicate submit',async()=>{
  const {e,els,store,calls,cap}=env();const app=createPostApp(e);els.json.value=JSON.stringify(board);app.validate();assert.match(els.status.textContent,/ログインしてください/);assert.equal(els['post-button'].disabled,true);assert.equal(cap.ready,true);
- await cap.login({credential:'cred'});await flush();assert.equal(JSON.parse(store.get('wb-session')).credential,'cred');
+ await cap.login({credential:'cred'});await flush();assert.equal(JSON.parse(store.get('wb-session')).credential,undefined);
  els.json.value='broken';app.validate();assert.equal(els['post-button'].disabled,true);
  els.json.value=JSON.stringify(board);els.json.listeners.input();assert.equal(els['post-button'].disabled,false);
  const p=els['post-button'].listeners.click();await els['post-button'].listeners.click();await p;assert.equal(calls.filter(x=>x.action==='publish_view').length,1);assert.match(els.status.textContent,/通常配信/);
@@ -46,15 +46,11 @@ test('invalid login, missing config, delayed Google script, corrupt storage',asy
  const d=env({storage:{'wb-session':'invalid'}});createPostApp(d.e);assert.ok(d.cap.ready);
 });
 
-test('credential saved by another screen logs in, expiry clears only the credential',async()=>{
- const a=env({storage:{'wb-session':JSON.stringify({credential:'shared'})}});createPostApp(a.e);await flush();
- assert.equal(a.calls[0].action,'auth');assert.equal(a.calls[0].credential,'shared');
- assert.equal(a.els.status.textContent,'ログイン済み');
- const b=env({storage:{'wb-magic-credential':'legacy'},reply:()=>({ok:false,error:'forbidden'})});createPostApp(b.e);await flush();
- assert.equal(b.calls[0].credential,'legacy');assert.equal(b.store.has('wb-session'),false);
- assert.equal(b.store.has('wb-magic-credential'),false);assert.ok(b.cap.ready);
- const c=env({storage:{'wb-session':JSON.stringify({endpoint:'javascript:alert(1)',viewToken:'dummy'})}});createPostApp(c.e);
- assert.ok(c.cap.ready);
+test('legacy credentials are erased without interrupting the saved viewing session',()=>{
+ const a=env({storage:{'wb-session':JSON.stringify({credential:'old',adminToken:'old',endpoint:'https://example.invalid/live',viewToken:'vt'}),'wb-magic-credential':'old'}});
+ createPostApp(a.e);assert.equal(a.calls.length,0);assert.equal(a.els.status.textContent,'ログイン済み');assert.equal(a.store.has('wb-magic-credential'),false);
+ assert.deepEqual(JSON.parse(a.store.get('wb-session')),{endpoint:'https://example.invalid/live',viewToken:'vt'});
+ const b=env({storage:{'wb-session':JSON.stringify({endpoint:'javascript:alert(1)',viewToken:'dummy'})}});createPostApp(b.e);assert.ok(b.cap.ready);
 });
 test('logout without the Google script still clears the shared session',()=>{
  const {e,els,store,cap}=env({google:false,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy',credential:'cred'}),'wb-magic-credential':'legacy'}});

@@ -1,44 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {readSession,saveSession,saveCredential,readCredential,clearAdmin,clearSession,normalizeSession,mergeSession,isLoggedIn,hasAdmin,createSharedSession,createScreenSession,watchBuildVersion} from '../session.mjs';
-function storage(initial={}){
- const store=new Map(Object.entries(initial));
- return {store,getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
-}
-const throwing={getItem(){throw Error();},setItem(){throw Error();},removeItem(){throw Error();}};
-test('one saved object holds the session and its admin permission',()=>{
- const s=storage();
- assert.equal(readSession(s),null);assert.equal(readCredential(s),null);
- saveCredential(s,'cred');assert.deepEqual(readSession(s),{credential:'cred',admin:true});assert.equal(readCredential(s),'cred');
- saveSession(s,{endpoint:'https://example.invalid/',viewToken:'vt',admin:false});
- assert.deepEqual(readSession(s),{endpoint:'https://example.invalid/',viewToken:'vt',credential:'cred',admin:true});
- saveSession(s,{endpoint:'https://example.invalid/',viewToken:'vt2',admin:true,adminToken:'at'},'cred2');
- assert.deepEqual(readSession(s),{endpoint:'https://example.invalid/',viewToken:'vt2',adminToken:'at',admin:true});
- assert.equal(readCredential(s),null);
- clearAdmin(s);
- assert.deepEqual(readSession(s),{endpoint:'https://example.invalid/',viewToken:'vt2'});
- clearSession(s);assert.equal(readSession(s),null);
- assert.equal(normalizeSession(null),null);assert.equal(normalizeSession('x'),null);
- assert.equal(normalizeSession({endpoint:1,viewToken:'',admin:'yes'}),null);
- assert.equal(isLoggedIn({endpoint:'e',viewToken:'v'}),true);assert.equal(isLoggedIn({endpoint:'e'}),false);
- assert.equal(hasAdmin({adminToken:'a'}),true);assert.equal(hasAdmin({credential:'c'}),true);assert.equal(hasAdmin({}),false);
- assert.equal(mergeSession(null,null),null);
-});
-test('migrates the legacy credential key and clears credential-only sessions',()=>{
- const s=storage({'wb-magic-credential':'legacy'});
- assert.equal(readCredential(s),'legacy');
- assert.equal(s.store.has('wb-magic-credential'),false);
- assert.deepEqual(readSession(s),{credential:'legacy',admin:true});
- clearAdmin(s);assert.equal(readSession(s),null);
- const t=storage({'wb-session':'broken','wb-magic-credential':''});
- assert.equal(readSession(t),null);assert.equal(readCredential(t),null);
- const u=storage({'wb-session':'"text"'});
- assert.equal(readSession(u),null);
-});
-test('storage failures are ignored',()=>{
- assert.equal(readSession(throwing),null);assert.equal(readCredential(throwing),null);
- saveSession(throwing,{viewToken:'vt'});saveCredential(throwing,'cred');
- clearAdmin(throwing);clearSession(throwing);
-});
+import {readSession,clearSession,normalizeSession,mergeSession,isLoggedIn,createSharedSession,createScreenSession,watchBuildVersion} from '../session.mjs';
 function managerEnv(opts={}){
  const store=new Map(Object.entries(opts.storage||{}));
  const listeners={},calls=[];
@@ -52,31 +13,32 @@ function managerEnv(opts={}){
  };
  return {env,store,listeners,calls};
 }
-test('shared manager: google and magic login, admin request, logout, other-tab changes',async()=>{
- const changes=[];
- const {env,store,listeners,calls}=managerEnv({google:{accounts:{id:{disableAutoSelect(){}}}}});
- const shared=createSharedSession(env,s=>changes.push(s));
- assert.equal(shared.restore(),null);
- const session=await shared.loginGoogle('cred');
- assert.equal(session.adminToken,'at');assert.equal(session.credential,undefined);
- assert.equal(shared.session,session);
- assert.deepEqual(await shared.adminRequest('magic_admin_status'),{ok:true,endpoint:'https://example.invalid/live',viewToken:'vt',admin:true,adminToken:'at'});
- assert.equal(calls.at(-1).adminToken,'at');
- // Magic login afterwards keeps the admin permission of the same session.
- const magic=await shared.loginMagic('tok');
- assert.equal(magic.adminToken,'at');
- // Another tab logs out: reflected immediately.
+test('only viewing fields are restored, stored and synchronized',async()=>{
+ const endpoint='https://example.invalid/live', view={endpoint,viewToken:'vt'};
+ const {env,store,listeners}=managerEnv({storage:{'wb-session':JSON.stringify({...view,adminToken:'old',credential:'old',admin:true}),'wb-magic-credential':'legacy'}});
+ const changes=[];const shared=createSharedSession(env,s=>changes.push(s));
+ assert.deepEqual(shared.restore(),view);assert.deepEqual(JSON.parse(store.get('wb-session')),view);
+ assert.equal(store.has('wb-magic-credential'),false);
+ assert.deepEqual(await shared.loginGoogle('credential'),view);
+ assert.deepEqual(await shared.loginMagic('magic'),view);
  store.delete('wb-session');listeners.storage({key:'wb-session'});
- assert.equal(shared.session,null);assert.equal(changes.at(-1),null);
- // Unrelated keys and unchanged values do not fire.
+ assert.equal(changes.at(-1),null);
  listeners.storage({key:'other'});listeners.storage({key:'wb-session'});
  assert.equal(changes.length,1);
- // Another tab logs in.
- store.set('wb-session',JSON.stringify({endpoint:'e',viewToken:'v'}));
- listeners.storage({key:null});
- assert.equal(shared.session.viewToken,'v');assert.equal(changes.length,2);
- shared.logout();
- assert.equal(store.has('wb-session'),false);assert.equal(shared.session,null);
+ store.set('wb-session',JSON.stringify(view));listeners.storage({key:null});
+ assert.deepEqual(changes.at(-1),view);
+ shared.logout();assert.equal(store.has('wb-session'),false);assert.equal(shared.session,null);
+ env.window.google={accounts:{id:{disableAutoSelect(){throw Error();}}}};shared.logout();
+});
+test('invalid or credential-only storage is removed, and inaccessible storage does not break the page',()=>{
+ const {env,store}=managerEnv({storage:{'wb-session':'bad','wb-magic-credential':'old'}});
+ assert.equal(createSharedSession(env).restore(),null);assert.equal(store.has('wb-magic-credential'),false);
+ store.set('wb-session',JSON.stringify({credential:'old'}));assert.equal(createSharedSession(env).restore(),null);
+ const broken={getItem(){throw Error();},setItem(){throw Error();},removeItem(){throw Error();}};
+ assert.equal(readSession(broken),null);assert.equal(createSharedSession({...env,localStorage:broken}).restore(),null);clearSession(broken);
+ assert.equal(normalizeSession(null),null);assert.equal(normalizeSession('bad'),null);
+ assert.equal(normalizeSession({endpoint:1,viewToken:''}),null);assert.equal(isLoggedIn({endpoint:'e'}),false);
+ assert.equal(mergeSession(null,null),null);
 });
 test('a late sign-in response cannot restore a logged-out session',async()=>{
  const {env,store,listeners}=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt'})}});
@@ -102,29 +64,13 @@ test('magic exchange consumes only its fragment parameter and tolerates history 
  await screen.authenticate({token:'dummy'});assert.equal(shown.viewToken,'vt');
 });
 
-test('shared manager: legacy restore, rejected credential and admin proof',async()=>{
- const a=managerEnv({storage:{'wb-magic-credential':'legacy'}});
- const sharedA=createSharedSession(a.env);
- assert.equal(sharedA.restore().credential,'legacy');
- assert.equal(a.store.has('wb-magic-credential'),false);
- const b=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',credential:'stale'})},
-  reply:()=>({ok:false,error:'forbidden'})});
- const sharedB=createSharedSession(b.env);sharedB.restore();
- await assert.rejects(sharedB.loginGoogle('stale'));
- assert.deepEqual(JSON.parse(b.store.get('wb-session')),{endpoint:'e',viewToken:'v'});
- await assert.rejects(sharedB.adminRequest('magic_admin_status'));
- const c=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',adminToken:'bad'})},
-  reply:()=>({ok:false,error:'forbidden'})});
- const sharedC=createSharedSession(c.env);sharedC.restore();
- await assert.rejects(sharedC.adminRequest('magic_admin_status'));
- assert.deepEqual(JSON.parse(c.store.get('wb-session')),{endpoint:'e',viewToken:'v'});
- const d=managerEnv({reply:()=>({ok:true})});
- const sharedD=createSharedSession(d.env);
- await assert.rejects(sharedD.loginMagic('tok'),/auth failed/);
- const e=managerEnv({reply:body=>body.action==='auth'?{ok:false}:{ok:true,active:true,token:'x'.repeat(40)}});
- const sharedE=createSharedSession(e.env);
- sharedE.restore();
- await assert.rejects(sharedE.loginGoogle('x'));
+test('failed Google login does not erase an existing viewing session',async()=>{
+ const endpoint='https://example.invalid/live',view={endpoint,viewToken:'v'};
+ const {env,store}=managerEnv({storage:{'wb-session':JSON.stringify(view)},reply:()=>({ok:false,error:'forbidden'})});
+ const shared=createSharedSession(env);shared.restore();
+ await assert.rejects(shared.loginGoogle('bad'),/forbidden/);assert.deepEqual(JSON.parse(store.get('wb-session')),view);
+ const empty=managerEnv({reply:()=>({ok:true})});
+ await assert.rejects(createSharedSession(empty.env).loginMagic('bad'),/auth failed/);
 });
 test('build version watch reloads once on a newer build',async()=>{
  const build='a'.repeat(20),newer='b'.repeat(20);
@@ -149,7 +95,7 @@ test('build version watch reloads once on a newer build',async()=>{
 });
 test('merge keeps previous endpoint and build watch tolerates fetch failure',async()=>{
  assert.deepEqual(mergeSession({endpoint:'e',viewToken:'v',adminToken:'at'},{}),
-  {endpoint:'e',viewToken:'v',adminToken:'at',admin:true});
+  {endpoint:'e',viewToken:'v'});
  const build='a'.repeat(20);
  const env={document:{hidden:false,querySelector:()=>({content:build}),addEventListener(){}},
   location:{href:'https://example.invalid/whiteboard/',reload(){throw Error();}},
@@ -167,57 +113,13 @@ test('manager without a change callback still tracks other tabs',()=>{
  assert.equal(shared.session.viewToken,'v');
 });
 
-test('transient failures never drop the saved session or admin permission',async()=>{
- const tick=()=>new Promise(r=>setTimeout(r,0));
- // Network failure during credential exchange: credential is kept.
- const a=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',credential:'cred'})}});
- a.env.fetch=async()=>{throw Error('down');};
- const sharedA=createSharedSession(a.env);sharedA.restore();await tick();
- assert.deepEqual(JSON.parse(a.store.get('wb-session')),{endpoint:'e',viewToken:'v',credential:'cred'});
- await assert.rejects(sharedA.adminRequest('magic_admin_status'));
- assert.equal(JSON.parse(a.store.get('wb-session')).credential,'cred');
- // GAS error other than forbidden (busy/500) also keeps the admin token.
- const b=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',adminToken:'at'})},
-  reply:()=>({ok:false,error:'busy'})});
- const sharedB=createSharedSession(b.env);sharedB.restore();
- await assert.rejects(sharedB.adminRequest('magic_admin_status'));
- assert.equal(JSON.parse(b.store.get('wb-session')).adminToken,'at');
- await assert.rejects(sharedB.loginGoogle('cred'));
- assert.equal(JSON.parse(b.store.get('wb-session')).adminToken,'at');
-});
-test('restore exchanges a saved credential for an admin token in the background',async()=>{
- const tick=()=>new Promise(r=>setTimeout(r,0));
- const changes=[];
- const a=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',credential:'cred'})}});
- const shared=createSharedSession(a.env,s=>changes.push(s));
- const saved=shared.restore();
- assert.equal(saved.credential,'cred');
- await tick();await tick();
- const stored=JSON.parse(a.store.get('wb-session'));
- assert.equal(stored.adminToken,'at');assert.equal(stored.credential,undefined);
- assert.equal(changes.at(-1).adminToken,'at');
- assert.equal(a.calls[0].action,'auth');
-});
-test('admin request rolls the admin token forward',async()=>{
- let n=0;
- const a=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',adminToken:'old'})},
-  reply:()=>({ok:true,active:true,token:'x'.repeat(40),adminToken:'new'+(++n)})});
- const shared=createSharedSession(a.env);shared.restore();
- await shared.adminRequest('magic_admin_status');
- assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'new1');
- await shared.adminRequest('magic_admin_status');
- assert.equal(a.calls.at(-1).adminToken,'new1');
- assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'new2');
-});
-test('login merges against the freshest saved session, not a stale tab copy',async()=>{
- const a=managerEnv({reply:body=>body.action==='magic'
-  ?{ok:true,endpoint:'https://example.invalid/live',viewToken:'v',admin:false}
-  :{ok:true,endpoint:'https://example.invalid/live',viewToken:'v',admin:true,adminToken:'at'}});
- const shared=createSharedSession(a.env);shared.restore();
- await shared.loginMagic('tok');
- // Another tab then gains admin permission; this tab must not clobber it.
- a.store.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'v',adminToken:'at',admin:true}));
- const again=await shared.loginMagic('tok');
- assert.equal(again.adminToken,'at');
- assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');
+test('viewing session survives transient and explicit sign-in failures',async()=>{
+ const saved={endpoint:'https://example.invalid/live',viewToken:'v'};
+ for(const reply of [()=>{throw Error('down');},()=>({ok:false,error:'forbidden'})]){
+  const a=managerEnv({storage:{'wb-session':JSON.stringify(saved)},reply});
+  const shared=createSharedSession(a.env);shared.restore();
+  await assert.rejects(shared.loginGoogle('cred'));
+  assert.deepEqual(shared.session,saved);
+  assert.deepEqual(JSON.parse(a.store.get('wb-session')),saved);
+ }
 });

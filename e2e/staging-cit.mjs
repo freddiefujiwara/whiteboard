@@ -93,6 +93,14 @@ assert.equal(session.ok, true, 'staging magic exchange must succeed');
 assert.ok(session.viewToken, 'staging magic exchange must return a view token');
 const realtimeHost = session.endpoint ? new URL(session.endpoint).hostname : null;
 
+// A real staging link and viewing session must not be management authority.
+for (const proof of [{}, {token:magicToken}, {adminToken:session.viewToken}]) {
+  const denied = await api({action:'magic_admin_status', ...proof});
+  assert.equal(denied.ok, false, 'staging must not grant admin access without Google');
+  assert.equal(denied.token, undefined, 'staging must not disclose the management link');
+}
+console.log('ok - staging rejects anonymous, magic-link and viewing sessions for management');
+
 // Read the current staging board first so it can be restored afterwards.
 const original = await api({action: 'read', token: magicToken});
 assert.equal(original.ok, true, 'staging board read must succeed');
