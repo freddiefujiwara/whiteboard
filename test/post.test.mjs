@@ -133,3 +133,19 @@ test('edit URL with local miss falls back to GAS; invalid id is ignored',async()
  createPostApp(b.e);await flush();
  assert.equal(b.calls.length,0);assert.equal(b.els.status.textContent,'ログイン済み');
 });
+test('insert checkbox posts to history without replacing the live figure',async()=>{
+ const {e,els,calls}=env({storage:{'wb-session':JSON.stringify({viewToken:'dummy',endpoint:'https://example.invalid/live'})},reply:b=>b.action==='insert_history'?{ok:true,inserted:true}:{ok:true}});
+ createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();
+ els['insert-history'].checked=true;
+ await els['post-button'].listeners.click();
+ assert.equal(calls.filter(x=>x.action==='insert_history').length,1);
+ assert.equal(calls.filter(x=>x.action==='publish_view').length,0);
+ assert.match(els.status.textContent,/履歴に差し込みました/);
+});
+test('insert falls back to GAS with status',async()=>{
+ const {e,els}=env({storage:{'wb-session':JSON.stringify({viewToken:'dummy',endpoint:'https://example.invalid/live'})},reply:(()=>{let n=0;return b=>b.action==='insert_history'&&++n===1?Promise.reject(Error('network')):{ok:true,inserted:true};})()});
+ // realtime and GAS share the reply stub; first insert call fails, second succeeds
+ createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();els['insert-history'].checked=true;
+ await els['post-button'].listeners.click();
+ assert.match(els.status.textContent,/履歴に差し込みました/);
+});

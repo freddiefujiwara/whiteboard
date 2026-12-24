@@ -38,6 +38,15 @@ export async function publish({fetch,AbortSignal,gateway,session,board,postId,su
  const r=await request(fetch,AbortSignal,gateway,{action:'publish_fallback',...common});
  return {...r,route:'gas'};
 }
+export async function insertHistory({fetch,AbortSignal,gateway,session,board,onFallback=()=>{}}){
+ try{
+  const r=await request(fetch,AbortSignal,session.endpoint,{action:'insert_history',token:session.viewToken,board});
+  return {...r,route:'realtime'};
+ }catch(e){if(e instanceof RejectedPost)throw e;}
+ onFallback();
+ const r=await request(fetch,AbortSignal,gateway,{action:'insert_history',token:session.viewToken,board});
+ return {...r,route:'gas'};
+}
 export async function reconcileFallback({historyRequest,fetch,AbortSignal,session,onPending,onSettled}){
  const {ok,pending}=await historyRequest('fallback_get',{});
  if(!ok||!pending)return;

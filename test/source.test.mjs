@@ -205,7 +205,7 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
  const [url,options,body]=env.fetches.at(-1);
  assert.equal(String(url),'https://example.invalid/wb/');
  assert.equal(options.method,'POST');
- assert.deepEqual(body,{action:'read_view',token:'vt',after:'5'});
+ assert.deepEqual(body,{action:'read_view',token:'vt',after:'5',insertAfter:0});
  env.es.onerror();
  await app.poll();
  assert.equal(env.els.status.textContent,'再接続中');
@@ -974,4 +974,43 @@ test('other device observing removed history follows current live figure',async(
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);return {ok:true,json:async()=>j.action==='read_view'?{ok:true,rev:'2',board:b}:j.action==='history_list'?{ok:true,entries:[{id:bid,rev:'2'}],deletedIds:j.knownIds.includes(aid)?[aid]:[]}:{ok:true}}};
  const app=createApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid);await app.navigateHistory(1);assert.equal(texts(env)[0],'old A');
  await app.syncArchive();assert.equal(texts(env)[0],'live B');assert.equal(data.size,1);
+});
+
+test('inserted figures wait on the newer side with a +N badge and present in insertion order',async()=>{
+ const live=tb(2,'live'),ins1=tb(3,'insert 1'),ins2=tb(4,'insert 2');
+ const {idb}=testHistoryDB();
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);if(j.action==='history_list')return {ok:true,json:async()=>({ok:true,entries:[]})};return {ok:true,json:async()=>({ok:true,rev:'2',board:live})};};
+ const app=createApp(env);await flush();
+ assert.equal(texts(env)[0],'live');
+ await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'3',board:ins1})});await flush();
+ await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'4',board:ins2})});await flush();
+ // Display does not change; badge shows two inserted figures ahead.
+ assert.equal(texts(env)[0],'live');assert.equal(app.getState().rev,'2');
+ assert.equal(env.els['history-next'].textContent,'▶+2');assert.equal(env.els['history-next'].disabled,false);
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'insert 1');
+ assert.equal(env.els['history-next'].textContent,'▶+1');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'insert 2');
+ assert.equal(env.els['history-next'].textContent,'▶');assert.equal(env.els['history-next'].disabled,true);
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'insert 1');
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'live');assert.equal(env.els.status.textContent,'接続中');
+});
+
+test('insert via poll, invalid insert ignored, old inserted entry stays older side',async()=>{
+ const {makeEntry}=await import('../history.mjs');
+ const live=tb(5,'live5'),old=tb(3,'old inserted'),ins=tb(6,'poll insert');
+ const {idb}=testHistoryDB([{...makeEntry(old,'3',1),inserted:true},makeEntry(tb(2,'normal old'),'2',1)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ let delivered=false,pollsReady=false;
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);if(j.action==='history_list')return {ok:true,json:async()=>({ok:true,entries:[]})};const give=!delivered&&j.insertAfter===0&&pollsReady;if(give)delivered=true;return {ok:true,json:async()=>({ok:true,rev:'5',board:live,...(give?{inserts:[{rev:'6',board:ins}]}:{})})};};
+ const app=createApp(env);await flush();
+ assert.equal(texts(env)[0],'live5');assert.equal(env.els['history-next'].textContent,'▶');
+ await env.es.onmessage({data:JSON.stringify({action:'insert_history'})});await flush();
+ await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'x',board:ins})});await flush();
+ assert.equal(env.els['history-next'].textContent,'▶');
+ pollsReady=true;await app.poll();await flush();await flush();
+ assert.equal(texts(env)[0],'live5');assert.equal(env.els['history-next'].textContent,'▶+1');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'poll insert');
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'live5');
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'old inserted');
 });
