@@ -630,6 +630,35 @@ try {
       assert.equal(await magic.evaluate(()=>localStorage.getItem('wb-session')),null);
     }finally{await context.close();}
   });
+  await check('旧Google認証を移行し、鍵の一時障害後も同じセッションで復帰する',async()=>{
+    const {context,page:p}=await newPage({width:390,height:844});
+    try{
+      let failStatus=true;
+      await p.addInitScript(session=>{
+        if(!sessionStorage.getItem('seeded')){
+          localStorage.setItem('wb-session',JSON.stringify(session));
+          sessionStorage.setItem('seeded','true');
+        }
+      },{endpoint:base+'realtime',viewToken:'dummy-view-token',credential:'dummy-credential'});
+      await p.route('**/gas',async route=>{
+        if(failStatus&&route.request().postDataJSON().action==='magic_admin_status'){
+          await route.fulfill({status:503,json:{ok:false,error:'busy'}});return;
+        }
+        await route.fallback();
+      });
+      const authBefore=state.counts.auth;
+      await p.goto(base+'magic/');
+      await statusIs(p,'状態を確認できません。セッションは保持しています。再読み込みしてください。');
+      assert.equal(state.counts.auth,authBefore+1);
+      const session=await p.evaluate(()=>JSON.parse(localStorage.getItem('wb-session')));
+      assert.equal(session.adminToken,'dummy-admin-token');assert.equal(session.credential,undefined);
+      assert.equal(await p.locator('#state').textContent(),'状態未確認');
+      assert.equal(await p.locator('#copy-link').isDisabled(),true);
+      failStatus=false;
+      await p.reload();await p.waitForSelector('#copy-link:enabled');
+      assert.equal(state.counts.auth,authBefore+1);
+    }finally{await context.close();}
+  });
   await check('ID指定: 2画面のSSE切替と最新板の不変、再接続は最新を表示',async()=>{
     const revision=Math.max(Date.now(),state.rev+2);
     const live=board(revision,'とても新しい図'),old=board(revision-1,'指定された図');

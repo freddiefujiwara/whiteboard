@@ -50,7 +50,7 @@ test('credential saved by another screen logs in, expiry clears only the credent
  const a=env({storage:{'wb-session':JSON.stringify({credential:'shared'})}});createPostApp(a.e);await flush();
  assert.equal(a.calls[0].action,'auth');assert.equal(a.calls[0].credential,'shared');
  assert.equal(a.els.status.textContent,'ログイン済み');
- const b=env({storage:{'wb-magic-credential':'legacy'},reply:()=>({ok:false})});createPostApp(b.e);await flush();
+ const b=env({storage:{'wb-magic-credential':'legacy'},reply:()=>({ok:false,error:'forbidden'})});createPostApp(b.e);await flush();
  assert.equal(b.calls[0].credential,'legacy');assert.equal(b.store.has('wb-session'),false);
  assert.equal(b.store.has('wb-magic-credential'),false);assert.ok(b.cap.ready);
  const c=env({storage:{'wb-session':JSON.stringify({endpoint:'javascript:alert(1)',viewToken:'dummy'})}});createPostApp(c.e);

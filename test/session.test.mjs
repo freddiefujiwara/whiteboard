@@ -102,6 +102,37 @@ test('magic exchange consumes only its fragment parameter and tolerates history 
  await screen.authenticate({token:'dummy'});assert.equal(shown.viewToken,'vt');
 });
 
+test('a saved viewing session remains visible while upgrading its legacy Google proof',async()=>{
+ const data={endpoint:'https://example.invalid/live',viewToken:'vt',credential:'legacy'};
+ const {env,store}=managerEnv({storage:{'wb-session':JSON.stringify(data)}});
+ env.location={hash:''};
+ let resolve;env.fetch=()=>new Promise(r=>resolve=r);
+ const shown=[];const screen=createScreenSession(env,{show:(s,reason)=>shown.push([s,reason]),onFailure:()=>assert.fail(),onPending:()=>assert.fail()});
+ const pending=screen.start();
+ assert.equal(shown[0][1],'upgrading');assert.equal(shown[0][0].viewToken,'vt');
+ resolve({ok:true,json:async()=>({ok:true,endpoint:data.endpoint,viewToken:'vt',adminToken:'fixed'})});
+ await pending;
+ const saved=JSON.parse(store.get('wb-session'));
+ assert.equal(saved.adminToken,'fixed');assert.equal(saved.credential,undefined);assert.equal(shown[1][1],'upgraded');
+});
+
+test('network failure and non-auth server errors retain the saved proof; logout still wins during upgrade',async()=>{
+ const data={endpoint:'https://example.invalid/live',viewToken:'vt',credential:'legacy'};
+ const {env,store,listeners}=managerEnv({storage:{'wb-session':JSON.stringify(data)}});
+ env.location={hash:''};
+ const screen=createScreenSession(env,{show(){},onFailure:()=>assert.fail(),onPending:()=>assert.fail()});
+ env.fetch=()=>Promise.reject(Error('offline'));
+ await screen.start();assert.deepEqual(JSON.parse(store.get('wb-session')),data);
+ env.fetch=async()=>({ok:true,json:async()=>({ok:false,error:'busy'})});
+ await assert.rejects(screen.adminRequest('magic_admin_status'),/busy/);
+ assert.deepEqual(JSON.parse(store.get('wb-session')),data);
+ let resolve;env.fetch=()=>new Promise(r=>resolve=r);
+ const pending=screen.start();
+ store.delete('wb-session');listeners.storage({key:'wb-session'});
+ resolve({ok:true,json:async()=>({ok:true,endpoint:data.endpoint,viewToken:'vt',adminToken:'fixed'})});
+ await pending;assert.equal(store.has('wb-session'),false);assert.equal(screen.session,null);
+});
+
 test('shared manager: legacy restore, rejected credential and admin proof',async()=>{
  const a=managerEnv({storage:{'wb-magic-credential':'legacy'}});
  const sharedA=createSharedSession(a.env);

@@ -38,7 +38,7 @@ test('confirms destructive actions, rejects login failures and handles browser/A
  await app.copy();assert.equal(a.els.status.textContent,'コピーできませんでした');
  const b=env({fail:true});createMagicAdmin(b.e);await b.cap.login({credential:'x'});assert.equal(b.els.management.hidden,true);
  const c=env({failAction:'rotate'});createMagicAdmin(c.e);await c.cap.login({credential:'x'});await c.els.rotate.listeners.click();assert.match(c.els.status.textContent,/結果を確認できません/);assert.equal(c.els.management.hidden,true);
- const d=env({invalid:true});createMagicAdmin(d.e);await d.cap.login({credential:'x'});assert.equal(d.els.management.hidden,true);
+ const d=env({invalid:true});createMagicAdmin(d.e);await d.cap.login({credential:'x'});assert.equal(d.els.management.hidden,false);assert.equal(d.els.issue.disabled,true);assert.match(d.els.status.textContent,/セッションは保持/);
  const f=env({endpoint:''});createMagicAdmin(f.e);assert.equal(f.els.status.textContent,'認証未設定');
  const g=env({delay:true,empty:true});createMagicAdmin(g.e);assert.ok(g.cap.timer);g.e.window.google=g.google;g.cap.timer();await g.cap.login({credential:'x'});assert.equal(g.els.state.textContent,'未発行');
 });
@@ -58,7 +58,7 @@ test('restores saved admin session on reload, clears it when expired',async()=>{
  const b=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/',viewToken:'vt',credential:'stale'})},fail:true});createMagicAdmin(b.e);await tick();
  assert.equal(b.els.management.hidden,true);
  assert.deepEqual(JSON.parse(b.store.get('wb-session')),{endpoint:'https://example.invalid/',viewToken:'vt'});
- assert.match(b.els.status.textContent,/セッションが切れました/);
+ assert.match(b.els.status.textContent,/管理権限がありません/);
  const c=env({storageThrow:true});const app=createMagicAdmin(c.e);await tick();
  await c.cap.login({credential:'x'});assert.equal(c.els.management.hidden,false);
  c.els.logout.listeners.click();assert.equal(c.els.management.hidden,true);
@@ -166,4 +166,15 @@ test('a different admin session is checked after the old request finishes',async
  a.cap.unblock();await new Promise(r=>setTimeout(r,0));
  assert.equal(a.calls.at(-1).adminToken,'new');
  assert.equal(a.els.management.hidden,false);
+});
+
+test('transient mutation failure keeps admin permission but disables controls until refresh',async()=>{
+ const a=env();const original=a.e.fetch;
+ a.e.fetch=(u,o)=>JSON.parse(o.body).action==='magic_admin_rotate'?Promise.reject(Error('offline')):original(u,o);
+ const app=createMagicAdmin(a.e);await a.cap.login({credential:'x'});
+ await app.mutate('rotate');
+ assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');
+ assert.equal(a.els.management.hidden,false);assert.equal(a.els.logout.hidden,false);
+ assert.equal(a.els['copy-link'].disabled,true);assert.equal(a.els.rotate.disabled,true);
+ assert.match(a.els.status.textContent,/セッションは保持/);
 });

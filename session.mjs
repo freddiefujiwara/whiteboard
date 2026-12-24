@@ -70,7 +70,7 @@ export function clearSession(storage){writeSession(storage,null);}
 async function postJson(env,body){
  const res=await env.fetch(env.window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:env.AbortSignal.timeout(30000),body:JSON.stringify(body)});
  const data=await res.json();
- if(!res.ok||data?.ok!==true)throw Error(data?.error||'auth failed');
+ if(!res.ok||data?.ok!==true)throw Object.assign(Error(data?.error||'auth failed'),{authRejected:data?.ok===false&&data.error==='forbidden'});
  return data;
 }
 // The single session manager all three screens use. onChange(session) fires
@@ -93,9 +93,8 @@ export function createSharedSession(env,onChange=()=>{}){
   let data;
   try{data=await postJson(env,body);}
   catch(error){
-   // A rejected Google credential is expired/invalid: drop the admin proof
-   // but keep the shared viewing session logged in.
-   if(started===revision&&body.credential&&!current?.adminToken)apply(clearAdmin(storage));
+   // Only an explicit rejection invalidates the saved legacy proof.
+   if(started===revision&&error.authRejected&&body.credential&&!current?.adminToken)apply(clearAdmin(storage));
    throw error;
   }
   if(started!==revision)return current;
@@ -115,7 +114,7 @@ export function createSharedSession(env,onChange=()=>{}){
    const proof=current?.adminToken?{adminToken:current.adminToken}:{credential:current?.credential};
    let data;
    try{data=await postJson(env,{action,...proof,...fields});}
-   catch(error){if(started===revision)apply(clearAdmin(storage));throw error;}
+   catch(error){if(started===revision&&error.authRejected)apply(clearAdmin(storage));throw error;}
    if(started!==revision)throw Error('session changed');
    return data;
   },
@@ -152,6 +151,13 @@ export function createScreenSession(env,{show,onFailure,onPending}){
   }
   await show(session,'login');
  };
+ const upgrade=async saved=>{
+  // A complete viewing session stays usable while the old Google proof is
+  // exchanged for the server's fixed-lifetime admin token.
+  show(saved,'upgrading');
+  try{await shared.loginGoogle(saved.credential);}catch{}
+  if(shared.session)return show(shared.session,'upgraded');
+ };
  return {
   get session(){return shared.session;},
   adminRequest:shared.adminRequest,
@@ -160,7 +166,10 @@ export function createScreenSession(env,{show,onFailure,onPending}){
    const saved=shared.restore();
    const token=new URLSearchParams((location.hash??'').slice(1)).get('magic');
    if(window.BOARD_ENDPOINT&&token)return authenticate({token});
-   if(window.BOARD_ENDPOINT&&!isLoggedIn(saved)&&saved?.credential)return authenticate({credential:saved.credential});
+   if(window.BOARD_ENDPOINT&&saved?.credential&&!saved.adminToken){
+    if(isLoggedIn(saved))return upgrade(saved);
+    return authenticate({credential:saved.credential});
+   }
    return show(saved,'restore');
   },
   logout:()=>show(shared.logout(),'logout'),

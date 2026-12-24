@@ -6,17 +6,20 @@ export function createMagicAdmin(env){
  const management=get('management'),status=get('status'),login=get('login'),state=get('state'),logout=get('logout');
  const buttons=['copy-link','issue','rotate','revoke'];
  let loginRendered=false;
- let token=null,unlocked=false,busy=false,proof=null;
+ let token=null,unlocked=false,busy=false,proof=null,ready=false;
  const shared=createScreenSession(env,{
-  show:session=>sync(session),
+  show(session,reason){
+   if(reason==='upgrading'){status.textContent='認証確認中';refresh();return;}
+   return sync(session);
+  },
   onPending:()=>{status.textContent='認証確認中';},
   onFailure:()=>{if(!unlocked)status.textContent='ログイン失敗。Googleでログインしてください。';},
  });
  const refresh=()=>{
   management.hidden=!unlocked;login.hidden=unlocked;
   logout.hidden=!isLoggedIn(shared.session);
-  state.textContent=token?'発行済み':'未発行';
-  for(const id of buttons)get(id).disabled=busy||!unlocked||(id==='issue'?!!token:!token);
+  state.textContent=ready?(token?'発行済み':'未発行'):'状態未確認';
+  for(const id of buttons)get(id).disabled=busy||!unlocked||!ready||(id==='issue'?!!token:!token);
  };
  const lockedStatus=session=>isLoggedIn(session)
   ?'ログイン済みですが管理権限がありません。Googleでログインしてください。'
@@ -27,7 +30,7 @@ export function createMagicAdmin(env){
  const unlock=async()=>{
   unlocked=true;busy=true;status.textContent='管理者認証済み';refresh();
   try{await load('magic_admin_status');}
-  catch{if(unlocked){unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}}
+  catch(error){if(unlocked)reportFailure(error,'状態を確認できません。');}
   finally{finish();}
  };
  const adminProof=session=>session?.adminToken??session?.credential??null;
@@ -39,7 +42,7 @@ export function createMagicAdmin(env){
  };
  const sync=session=>{
   const next=adminProof(session);
-  if(next!==proof){unlocked=false;token=null;}
+  if(next!==proof){unlocked=false;token=null;ready=false;}
   if(w.BOARD_ENDPOINT&&isLoggedIn(session)&&hasAdmin(session)&&!busy&&!unlocked){proof=next;return unlock();}
   if(!busy||!next)proof=next;
   if(!unlocked){
@@ -53,6 +56,12 @@ export function createMagicAdmin(env){
   if(result.active===true&&typeof result.token==='string'&&result.token.length>=32)token=result.token;
   else if(result.active===false&&result.token===null)token=null;
   else throw Error('invalid response');
+  ready=true;
+ };
+ const reportFailure=(error,message)=>{
+  ready=false;token=null;
+  if(error.authRejected){unlocked=false;status.textContent=message+'Googleで再ログインしてください。';startLogin();}
+  else status.textContent=message+'セッションは保持しています。再読み込みしてください。';
  };
  const authenticate=response=>{
   if(!busy&&typeof response?.credential==='string')return shared.authenticate(response);
@@ -66,14 +75,14 @@ export function createMagicAdmin(env){
   w.google.accounts.id.renderButton(login,{theme:'outline',size:'large'});
  };
  const mutate=async action=>{
-  if(!unlocked||busy||(action==='issue'?!!token:!token))return;
+  if(!unlocked||!ready||busy||(action==='issue'?!!token:!token))return;
   if(action!=='issue'&&!w.confirm(action==='rotate'?'旧リンクを無効にして再発行しますか？':'既存リンクを無効化しますか？'))return;
   busy=true;refresh();status.textContent='処理中…';
   try{
    const fields={expectedToken:token};
    if(action!=='revoke')fields.newToken=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
    await load('magic_admin_'+action,fields);status.textContent=action==='revoke'?'リンクを無効化しました':'リンクを発行しました';
-  }catch{if(unlocked){unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';startLogin();}}
+  }catch(error){if(unlocked)reportFailure(error,'結果を確認できません。');}
   finally{finish();}
  };
  const copy=async()=>{
