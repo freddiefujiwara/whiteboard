@@ -2,18 +2,39 @@ import {createSharedSession,hasAdmin,isLoggedIn,watchBuildVersion} from './sessi
 
 export function createMagicAdmin(env){
  const {document:d,window:w,location,crypto,navigator:{clipboard},setTimeout}=env;
+ const history=env.history??{replaceState(){}};
  const get=id=>d.getElementById(id);
- const management=get('management'),status=get('status'),login=get('login'),state=get('state');
- const buttons=['copy-link','issue','rotate','revoke','lock'];
+ const management=get('management'),status=get('status'),login=get('login'),state=get('state'),logout=get('logout');
+ const buttons=['copy-link','issue','rotate','revoke'];
+ let loginRendered=false;
  let token=null,unlocked=false,busy=false;
+ const shared=createSharedSession(env,session=>sync(session));
  const refresh=()=>{
   management.hidden=!unlocked;login.hidden=unlocked;
+  logout.hidden=!isLoggedIn(shared.session);
   state.textContent=token?'発行済み':'未発行';
-  for(const id of buttons)get(id).disabled=busy||!unlocked||(id==='issue'?!!token:id==='lock'?false:!token);
+  for(const id of buttons)get(id).disabled=busy||!unlocked||(id==='issue'?!!token:!token);
  };
- const shared=createSharedSession(env,session=>{
-  if(!hasAdmin(session)&&unlocked){unlocked=false;token=null;refresh();}
- });
+ const lockedStatus=session=>isLoggedIn(session)
+  ?'ログイン済みですが管理権限がありません。Googleでログインしてください。'
+  :'Googleでログインしてください。';
+ // Same session, same restore as the display/post screens: a saved admin
+ // permission shows management immediately, then the server check runs in
+ // the background instead of making this screen wait behind a login UI.
+ const unlock=async()=>{
+  unlocked=true;status.textContent='管理者認証済み';refresh();
+  busy=true;refresh();
+  try{await load('magic_admin_status');status.textContent='管理者認証済み';}
+  catch{unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}
+  finally{busy=false;refresh();}
+ };
+ const sync=session=>{
+  if(busy)return;
+  if(hasAdmin(session)&&!unlocked){unlock();return;}
+  if(!hasAdmin(session)&&unlocked){unlocked=false;token=null;status.textContent=lockedStatus(session);startLogin();}
+  else if(!unlocked)status.textContent=lockedStatus(session);
+  refresh();
+ };
  const load=async(action,fields={})=>{
   const result=await shared.adminRequest(action,fields);
   if(result.active===true&&typeof result.token==='string'&&result.token.length>=32)token=result.token;
@@ -26,33 +47,39 @@ export function createMagicAdmin(env){
   busy=true;refresh();
   try{
    await shared.loginGoogle(response.credential);
+   unlocked=true;status.textContent='管理者認証済み';refresh();
    await load('magic_admin_status');
    status.textContent='管理者認証済み';
-  }catch{unlocked=false;token=null;status.textContent='管理者認証に失敗しました。Googleで再ログインしてください。';}
+  }catch{unlocked=false;token=null;status.textContent='管理者認証に失敗しました。Googleで再ログインしてください。';startLogin();}
   finally{busy=false;refresh();}
  };
  const restore=async()=>{
   const session=shared.restore();
   if(busy||unlocked)return;
-  if(!hasAdmin(session)){
-   status.textContent=isLoggedIn(session)
-    ?'ログイン済みですが管理権限がありません。Googleでログインしてください。'
-    :'Googleでログインしてください。';
-   refresh();return;
-  }
-  busy=true;refresh();
-  try{await load('magic_admin_status');status.textContent='管理者認証済み';}
-  catch{unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';}
-  finally{busy=false;refresh();}
+  if(hasAdmin(session)){await unlock();return;}
+  status.textContent=lockedStatus(session);
+  refresh();startLogin();
  };
  const startLogin=()=>{
+  if(unlocked||loginRendered)return;
   if(!w.google?.accounts?.id){setTimeout(startLogin,300);return;}
+  loginRendered=true;
   w.google.accounts.id.initialize({client_id:w.GOOGLE_CLIENT_ID,callback:authenticate});
   w.google.accounts.id.renderButton(login,{theme:'outline',size:'large'});
  };
- const start=()=>{
+ const start=async()=>{
   if(!w.BOARD_ENDPOINT||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';refresh();return;}
-  restore();startLogin();
+  const magic=new URLSearchParams((location.hash??'').slice(1)).get('magic');
+  if(magic){
+   try{
+    const session=await shared.loginMagic(magic);
+    const u=new URL(location.href);u.hash='';
+    history.replaceState(null,'',u.pathname+u.search);
+    if(hasAdmin(session)){await unlock();return;}
+    status.textContent=lockedStatus(session);refresh();startLogin();return;
+   }catch{status.textContent='ログイン失敗';}
+  }
+  restore();
  };
  const mutate=async action=>{
   if(!unlocked||busy||(action==='issue'?!!token:!token))return;
@@ -73,17 +100,17 @@ export function createMagicAdmin(env){
  };
  get('copy-link').addEventListener('click',copy);
  for(const action of ['issue','rotate','revoke'])get(action).addEventListener('click',()=>mutate(action));
- get('lock').addEventListener('click',()=>{
+ logout.addEventListener('click',()=>{
   if(busy)return;
   shared.logout();unlocked=false;token=null;
-  status.textContent='管理を終了しました。';refresh();
+  status.textContent='ログアウトしました。Googleでログインしてください。';refresh();startLogin();
  });
  refresh();start();
  return {authenticate,mutate,copy,restore};
 }
 /* c8 ignore start -- browser bootstrap */
 if(typeof document!=='undefined'&&document.getElementById('management')){
- const env={document,window,location,fetch:window.fetch.bind(window),AbortSignal,crypto,navigator,setTimeout:window.setTimeout.bind(window),setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),localStorage};
+ const env={document,window,location,history,fetch:window.fetch.bind(window),AbortSignal,crypto,navigator,setTimeout:window.setTimeout.bind(window),setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),localStorage};
  watchBuildVersion(env);
  createMagicAdmin(env);
 }

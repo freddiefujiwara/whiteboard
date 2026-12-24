@@ -15,7 +15,7 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link');editLink.href=new URL(route.base+'post/',location.href).href;const liveButton=document.getElementById('live-board'),prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
+const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link');editLink.href=new URL(route.base+'post/',location.href).href;const prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
 const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
 // A Pages 404 redirect serves the app at its base, then restore the clean URL.
 if(route.id&&new URLSearchParams(location.search).has('id')){
@@ -121,7 +121,6 @@ function startAuthed(){
  }).catch(()=>{});
  connectSse();poll();scheduleArchive();
 }
-liveButton.addEventListener('click',()=>location.replace(new URL(route.base,location.href).href));
 let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
 const IMAGE_DATA_URI=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
@@ -262,7 +261,7 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;editLink.hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;editLink.hidden=false;prevButton.hidden=false;nextButton.hidden=false;
 }
 const shared=createSharedSession(env,next=>{
  if(isLoggedIn(next)&&!linked){

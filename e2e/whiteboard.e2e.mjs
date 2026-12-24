@@ -514,7 +514,7 @@ try {
   await check('個別URLを別ブラウザで開いてもライブ板に書き込まない',async()=>{
     const b=board(200,'共有履歴URL'),id=await historyId(b);archives.set(id,{id,rev:'200',board:b});
     const {context,page:p}=await newPage({width:390,height:844});
-    try{await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'共有履歴URL');assert.equal(await p.locator('#history-prev').isVisible(),true);assert.equal(await p.locator('#live-board').isVisible(),true);assert.equal(await p.evaluate(()=>window.__esList.length),1);assert.equal(await p.evaluate(()=>location.pathname),'/whiteboard/'+id);}
+    try{await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'共有履歴URL');assert.equal(await p.locator('#history-prev').isVisible(),true);assert.equal(await p.locator('#live-board').count(),0);assert.equal(await p.evaluate(()=>window.__esList.length),1);assert.equal(await p.evaluate(()=>location.pathname),'/whiteboard/'+id);}
     finally{await context.close();}
   });
 
@@ -599,7 +599,9 @@ try {
       assert.equal(await p.locator('#logout').isVisible(),true);
       await p.locator('#magic-link').click();
       await p.waitForSelector('#management:not([hidden])');
-      await p.click('#lock');assert.equal(await p.locator('#management').isHidden(),true);
+      assert.equal(await p.locator('#dummy-login').count(),0);
+      assert.equal(await p.locator('#logout').isVisible(),true);
+      await p.click('#logout');assert.equal(await p.locator('#management').isHidden(),true);
       assert.equal(await p.evaluate(()=>localStorage.getItem('wb-session')),null);
       await p.reload();await p.waitForSelector('#dummy-login');
       assert.equal(await p.locator('#management').isHidden(),true);
@@ -638,13 +640,13 @@ try {
     const {context,page:p}=await newPage({width:390,height:844});
     try{
       await p.goto(base+'#magic=dummy-magic-token');
-      await waitText(p,'予備の図');
+      await waitText(p,'とても新しい図');
       const href=await p.locator('#edit-link').getAttribute('href');
       assert.match(href,/\/post\/[a-f0-9]{64}$/);
       await p.locator('#edit-link').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('編集中'));
       const json=JSON.parse(await p.locator('#json').inputValue());
-      assert.equal(json.objects.find(o=>o.id==='title').text,'予備の図');
+      assert.equal(json.objects.find(o=>o.id==='title').text,'とても新しい図');
       json.objects.find(o=>o.id==='title').text='編集後の図';
       await p.locator('#json').fill(JSON.stringify(json));
       await p.locator('#post-button').click();
