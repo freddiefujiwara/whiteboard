@@ -45,7 +45,7 @@ const state = {
 };
 const archives=new Map(),deletedIds=new Set();
 const displayClients=new Set();
-let displayCursor=0;
+let displayCursor=0,historyCursor=0,historyChanged=null;
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if(url.pathname==='/realtime/events'&&url.searchParams.get('t')==='dummy-view-token'){
@@ -79,7 +79,7 @@ const server = createServer((req, res) => {
           if (state.pollFails) { res.statusCode = 500; res.end('{}'); return; }
           res.end(JSON.stringify(state.noBoard
             ? {ok: true, rev: '0'}
-            : {ok: true, rev: String(state.rev), board: state.board}));
+            : {ok: true, rev: String(state.rev), board: state.board,historyCursor,...(historyChanged&&Number.isSafeInteger(j.historyAfter)&&j.historyAfter<historyCursor?{historyChanged}:{})}));
         } else if(j.action==='show_history'){
           assert.equal(url.pathname,'/realtime');
           if(j.token!=='dummy-view-token'){res.writeHead(403);res.end('{}');return;}
@@ -128,12 +128,15 @@ const server = createServer((req, res) => {
         } else if(j.action==='history_get'){
           const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true}:{ok:false}));
         } else if(j.action==='history_update'){
-          assert.equal(url.pathname,'/gas');
-          postRequests.push(j);
+          postRequests.push({...j,route:url.pathname});
           if(j.token!=='dummy-view-token'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
           const old=archives.get(j.id);
           if(!old||(old.contentId??old.id)!==j.expectedContentId){res.end(JSON.stringify({ok:false,error:'history conflict'}));return;}
           const entry={...old,board:j.board,contentId:await historyId(j.board)};archives.set(j.id,entry);
+          if(url.pathname==='/realtime'){
+            historyChanged={action:'history_updated',id:j.id,cursor:++historyCursor};
+            for(const client of displayClients)client.write(`data: ${JSON.stringify(historyChanged)}\n\n`);
+          }
           res.end(JSON.stringify({ok:true,entry}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
@@ -813,10 +816,13 @@ try {
   await check('上書き: 同じ履歴URLと順番で図を更新し、ライブを変えない',async()=>{
     const old=board(1,'保存前の履歴'),id=await historyId(old),rev=String(state.rev-1),current=state.board,liveRev=state.rev;
     archives.set(id,{id,rev,board:old});
-    const first=await newPage({width:390,height:844}), second=await newPage({width:390,height:844});
+    const first=await newPage({width:390,height:844}), second=await newPage({width:390,height:844},{realSse:true});
     try{
       const p=first.page,other=second.page;
       await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'保存前の履歴');
+      await other.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(other,'保存前の履歴');
+      const connectedBy=Date.now()+5000;while(displayClients.size===0&&Date.now()<connectedBy)await new Promise(r=>setTimeout(r,25));
+      assert.ok(displayClients.size>0);
       await p.locator('#edit-link').click();await p.waitForSelector('#save-history:enabled');
       const editor=p.url(),json=JSON.parse(await p.locator('#json').inputValue());
       json.objects.find(o=>o.id==='title').text='保存後の履歴';
@@ -824,9 +830,10 @@ try {
       await p.locator('#save-history').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.startsWith('同じURLで履歴を保存しました'));
       if(process.env.WHITEBOARD_EDIT_SCREENSHOT)await p.screenshot({path:process.env.WHITEBOARD_EDIT_SCREENSHOT});
+      assert.equal(postRequests.at(-1).route,'/realtime');
       assert.equal(p.url(),editor);assert.equal(archives.get(id).rev,rev);assert.equal(state.rev,liveRev);assert.equal(state.board,current);
       await p.goBack();await waitText(p,'保存後の履歴');assert.equal(new URL(p.url()).pathname,'/whiteboard/'+id);
-      await other.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(other,'保存後の履歴');
+      await waitText(other,'保存後の履歴',8000);
       assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
     }finally{archives.delete(id);await first.context.close();await second.context.close();}
   });

@@ -71,6 +71,11 @@ export function installLiveFeed(app){
    }catch{app.setStatus(STATUS.unavailable);}
   });
  }
+ async function applyHistoryChange(command){
+  if(!isHistoryId(command.id)||!Number.isSafeInteger(command.cursor)||command.cursor<=(view.historyCursor??-1))return;
+  view.historyCursor=command.cursor;
+  await app.refreshArchiveNow();
+ }
  const delay=()=>view.errors>2?2000:app.pollIntervalMs;
  function recordTiming(start,requested,received){
   const drawn=performance.now(), fetchMs=received-requested, drawMs=drawn-received, data=document.body.dataset;
@@ -88,7 +93,7 @@ export function installLiveFeed(app){
   try{
    const u=realtimeUrl(view);
    const requested=performance.now();
-   const res=await readView(io,u,view,{after:view.rev,insertAfter:view.lastInsertRev,...(view.displayCursor===null?{}:{displayAfter:view.displayCursor})}),j=await res.json();
+   const res=await readView(io,u,view,{after:view.rev,insertAfter:view.lastInsertRev,...(view.displayCursor===null?{}:{displayAfter:view.displayCursor}),...(view.historyCursor===null?{}:{historyAfter:view.historyCursor})}),j=await res.json();
    const received=performance.now();
    if(!res.ok||!j.ok)throw Error();
    if(await app.acceptBoard(j))recordTiming(start,requested,received);
@@ -96,6 +101,8 @@ export function installLiveFeed(app){
    if(Array.isArray(j.inserts))for(const ins of j.inserts)app.acceptInsert(ins);
    if(j.display)await applyDisplay(j.display);
    if(Number.isSafeInteger(j.displayCursor))view.displayCursor=Math.max(view.displayCursor??0,j.displayCursor);
+   if(j.historyChanged)await applyHistoryChange(j.historyChanged);
+   if(Number.isSafeInteger(j.historyCursor))view.historyCursor=Math.max(view.historyCursor??0,j.historyCursor);
   }catch{view.errors++;if(!view.sseHealthy)app.setStatus(view.fallbackPreview?STATUS.fallback:STATUS.reconnecting);}
   finally{view.inFlight--;}
  };
@@ -108,6 +115,7 @@ export function installLiveFeed(app){
   es.onmessage=async ev=>{
    try{const j=JSON.parse(ev.data);
     if(j.action==='show_history'){await applyDisplay(j);return;}
+    if(j.action==='history_updated'){await applyHistoryChange(j);return;}
     if(j.action==='insert_history'){app.acceptInsert(j);return;}
     const received=performance.now();
     if(await app.acceptBoard(j)){view.sseHealthy=true;app.setStatus(STATUS.live);app.reportTiming(view.rev,received,received,performance.now());}
