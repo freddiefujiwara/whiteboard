@@ -3,6 +3,7 @@ import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
+import {readSession,saveSession,readCredential,clearCredential,clearSession} from './session.mjs';
 import {boardDimensions} from './board-size.mjs';
 import {reconcileFallback} from './post-transport.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
@@ -14,7 +15,7 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-const route=boardRoute(location),liveButton=document.getElementById('live-board'),prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
+const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const liveButton=document.getElementById('live-board'),prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
 const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
 // A Pages 404 redirect serves the app at its base, then restore the clean URL.
 if(route.id&&new URLSearchParams(location.search).has('id')){
@@ -232,8 +233,6 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
- const postLink=document.getElementById('post-link');postLink.href=new URL(route.base+'post/',location.href).href;postLink.hidden=false;
- const magicLink=document.getElementById('magic-link');magicLink.href=new URL(route.base+'magic/',location.href).href;magicLink.hidden=false;
  document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
 }
 async function onCredential(resp){
@@ -243,9 +242,9 @@ async function onCredential(resp){
   const j=await r.json();
   if(!j.ok)throw Error();
   document.getElementById('login').hidden=true;showAuthed();
-  realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{} linked=true; last=Date.now();
+  realtime=j;saveSession(localStorage,j,resp.credential);linked=true; last=Date.now();
   startAuthed();
- }catch{status.textContent='ログイン失敗';}
+ }catch{if(resp.credential)clearCredential(localStorage);startLogin();status.textContent='ログイン失敗';}
 }
 function connectSse(){
  if(!realtime?.endpoint)return;
@@ -283,14 +282,15 @@ kaBtn.addEventListener('click',()=>{
  renderKa();
 });
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();scheduleArchive();}});
-let saved=null;try{saved=JSON.parse(localStorage.getItem('wb-session')||'null');}catch{}
+const saved=readSession(localStorage);
 const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
 if(magicToken&&window.BOARD_ENDPOINT){
  status.textContent='確認中';
  fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
-  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();showAuthed();startAuthed();})
+  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;saveSession(localStorage,j);linked=true;last=Date.now();showAuthed();startAuthed();})
   .catch(()=>startLogin());
 }else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();showAuthed();startAuthed();}
+else if(window.BOARD_ENDPOINT&&readCredential(localStorage))onCredential({credential:readCredential(localStorage)});
 else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='未設定';
 
 const update=document.getElementById('update-board');
@@ -365,7 +365,7 @@ async function onPopState(){
 }
 window.addEventListener('popstate',()=>enqueue(onPopState));
 
-document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.replace(new URL(route.base,location.href).href);});
+document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}clearSession(localStorage);location.replace(new URL(route.base,location.href).href);});
 
 document.getElementById('pptx-save').addEventListener('click',async()=>{
  if(!currentBoard){status.textContent='図がありません';return;}

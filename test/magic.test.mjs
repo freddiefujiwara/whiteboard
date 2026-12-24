@@ -20,14 +20,14 @@ test('Google auth only, one link for display and posting, explicit rotation and 
  assert.equal(els.management.hidden,true);assert.equal(els.rotate.disabled,true);
  await app.copy();await app.mutate('revoke');await app.authenticate({});assert.equal(calls.length,0);
  await cap.login({credential:'google'});
- assert.equal(els.management.hidden,false);assert.equal(els.issue.disabled,true);assert.equal(store.get('wb-magic-credential'),'google');
+ assert.equal(els.management.hidden,false);assert.equal(els.issue.disabled,true);assert.equal(JSON.parse(store.get('wb-session')).credential,'google');assert.equal(store.has('wb-magic-credential'),false);
  await els['copy-link'].listeners.click();assert.equal(cap.clip,'https://example.invalid/whiteboard/#magic='+token);
  await app.mutate('issue');assert.equal(calls.length,1);
  await els.rotate.listeners.click();assert.equal(calls.at(-1).expectedToken,token);assert.equal(calls.at(-1).newToken,'07'.repeat(32));
  await els.revoke.listeners.click();assert.equal(calls.at(-1).action,'magic_admin_revoke');assert.equal(els.issue.disabled,false);
  await app.mutate('rotate');assert.equal(calls.length,3);
  await els.issue.listeners.click();assert.equal(calls.at(-1).expectedToken,null);assert.equal(els.state.textContent,'発行済み');
- els.lock.listeners.click();assert.equal(els.management.hidden,true);assert.equal(store.has('wb-magic-credential'),false);
+ els.lock.listeners.click();assert.equal(els.management.hidden,true);assert.equal(store.has('wb-session'),false);assert.equal(store.has('wb-magic-credential'),false);
 });
 test('confirms destructive actions, rejects login failures and handles browser/API errors',async()=>{
  const a=env({yes:false,clipFail:true});const app=createMagicAdmin(a.e);await a.cap.login({credential:'x'});
@@ -51,9 +51,10 @@ test('restores saved admin session on reload, clears it when expired',async()=>{
  const tick=()=>new Promise(r=>setTimeout(r,0));
  const a=env({storage:{'wb-magic-credential':'saved'}});createMagicAdmin(a.e);await tick();
  assert.equal(a.els.management.hidden,false);assert.equal(a.calls[0].credential,'saved');
- assert.equal(a.els.status.textContent,'管理者認証済み');
- const b=env({storage:{'wb-magic-credential':'stale'},fail:true});createMagicAdmin(b.e);await tick();
- assert.equal(b.els.management.hidden,true);assert.equal(b.store.has('wb-magic-credential'),false);
+ assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(JSON.parse(a.store.get('wb-session')).credential,'saved');assert.equal(a.store.has('wb-magic-credential'),false);
+ const b=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/',viewToken:'vt',credential:'stale'})},fail:true});createMagicAdmin(b.e);await tick();
+ assert.equal(b.els.management.hidden,true);
+ assert.deepEqual(JSON.parse(b.store.get('wb-session')),{endpoint:'https://example.invalid/',viewToken:'vt'});
  assert.match(b.els.status.textContent,/セッションが切れました/);
  const c=env({storageThrow:true});const app=createMagicAdmin(c.e);await tick();
  await c.cap.login({credential:'x'});assert.equal(c.els.management.hidden,false);

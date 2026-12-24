@@ -1,8 +1,8 @@
 import {request} from './post-transport.mjs';
+import {readCredential,saveCredential,clearCredential,clearSession} from './session.mjs';
 
 export function createMagicAdmin(env){
  const {document:d,window:w,location,fetch,AbortSignal,crypto,navigator:{clipboard},setTimeout,localStorage}=env;
- const KEY='wb-magic-credential';
  const get=id=>d.getElementById(id);
  const management=get('management'),status=get('status'),login=get('login'),state=get('state');
  const buttons=['copy-link','issue','rotate','revoke','lock'];
@@ -12,7 +12,7 @@ export function createMagicAdmin(env){
   state.textContent=token?'発行済み':'未発行';
   for(const id of buttons)get(id).disabled=busy||!unlocked||(id==='issue'?!!token:id==='lock'?false:!token);
  };
- const reset=message=>{credential=null;token=null;unlocked=false;busy=false;try{localStorage.removeItem(KEY);}catch{}status.textContent=message;refresh();};
+ const reset=(message,clear=clearCredential)=>{credential=null;token=null;unlocked=false;busy=false;clear(localStorage);status.textContent=message;refresh();};
  const load=async (action,fields={})=>{
   const result=await request(fetch,AbortSignal,w.BOARD_ENDPOINT,{action,credential,...fields});
   if(result.active===true&&typeof result.token==='string'&&result.token.length>=32)token=result.token;
@@ -23,12 +23,12 @@ export function createMagicAdmin(env){
  const authenticate=async response=>{
   if(busy||typeof response?.credential!=='string')return;
   credential=response.credential;busy=true;refresh();
-  try{await load('magic_admin_status');try{localStorage.setItem(KEY,credential);}catch{}status.textContent='管理者認証済み';}
+  try{await load('magic_admin_status');saveCredential(localStorage,credential);status.textContent='管理者認証済み';}
   catch{reset('管理者認証に失敗しました。Googleで再ログインしてください。');}
   finally{busy=false;refresh();}
  };
  const restore=async()=>{
-  let saved=null;try{saved=localStorage.getItem(KEY);}catch{}
+  const saved=readCredential(localStorage);
   if(!saved||busy||unlocked)return;
   credential=saved;busy=true;refresh();
   try{await load('magic_admin_status');status.textContent='管理者認証済み';}
@@ -63,7 +63,7 @@ export function createMagicAdmin(env){
  };
  get('copy-link').addEventListener('click',copy);
  for(const action of ['issue','rotate','revoke'])get(action).addEventListener('click',()=>mutate(action));
- get('lock').addEventListener('click',()=>{if(!busy)reset('管理を終了しました。');});
+ get('lock').addEventListener('click',()=>{if(!busy)reset('管理を終了しました。',clearSession);});
  refresh();start();
  return {authenticate,mutate,copy,restore};
 }
