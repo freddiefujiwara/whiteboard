@@ -494,6 +494,8 @@ try {
       await p.waitForSelector('#preview svg');await p.locator('#post-button').click();
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('通常配信で投稿を受理'));
       await waitText(page,'投稿の図');
+      assert.equal(await page.locator('#post-link').isVisible(),true);
+      assert.match(await page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
       postFails=true;
       await p.locator('#json').fill(JSON.stringify(board(1001,'予備の図')));
       await p.locator('#post-button').click();
