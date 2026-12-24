@@ -40,7 +40,7 @@ function makeEnv(opts={}){
   EventSource:class{constructor(u){env.es=this;this.url=u;}close(){this.closed=true;}},
   ResizeObserver:class{constructor(f){env.ro=f;}observe(r){env.observed=r;}},
   Image:class{async decode(){this.naturalWidth=40;this.naturalHeight=20;}},
-  history:{state:null,replaceState:(s,t,u)=>{if(opts.historyThrow)throw Error();env.historyUrl=u;}},
+  history:{state:null,replaceState:(s,t,u)=>{if(opts.historyThrow)throw Error();env.historyUrl=u;},pushState:(s,t,u)=>{if(opts.historyThrow)throw Error();env.historyUrl=u;(env.historyPushes??=[]).push(u);}},
   performance:{timeOrigin:1000,now:()=>opts.now??5000},
   DOMParser:class{parseFromString(html){return {querySelector:()=>{const m=html.match(/content="([a-f0-9]{20})"/);return m?{content:m[1]}:null;}};}},
   setTimeout:(f,ms)=>{timers.push([f,ms]);return timers.length;},
@@ -292,7 +292,7 @@ test('logout and pptx save wiring',async()=>{
  assert.equal(env.els.status.textContent,'保存失敗');
  env.els.logout.listeners.click();
  assert.equal(cap.disabled,true);
- assert.equal(env.location.reloads,1);
+ assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');
  assert.equal(env.storage.get('wb-session'),undefined);
 
  const env2=makeEnv({endpoint:'',clientId:''});
@@ -304,7 +304,7 @@ test('logout and pptx save wiring',async()=>{
  env3.google=undefined;
  createApp(env3);
  env3.els.logout.listeners.click();
- assert.equal(env3.location.reloads,1);
+ assert.equal(env3.location.replaced,'https://example.invalid/whiteboard/');
 });
 
 test('timing key history failure and no-rest fragment',()=>{
@@ -553,20 +553,25 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
 });
 
 test('history arrows browse locally without writes or changing the live revision',async()=>{
- const {makeEntry}=await import('../history.mjs');
- const boards=[tb(1,'最初の図'),tb(2,'次の図')];
+ const {makeEntry}=await import('../history.mjs');const {historyId}=await import('../history-sync.mjs');
+ const boards=[tb(1,'最初の図'),tb(2,'次の図')];const ids=[await historyId(boards[0]),await historyId(boards[1])];
  const {idb,data}=testHistoryDB();
  const bodies=[];
- const env=makeEnv({indexedDB:idb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
  const app=createApp(env);await flush();
  assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});await flush();
- assert.equal(data.size,2);await app.navigateHistory(1);
+ assert.equal(data.size,2);await waitUntil(()=>env.historyUrl==='/whiteboard/'+ids[1]);
+ assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['history-prev'].disabled,false);
+ await app.navigateHistory(1);
  assert.equal(texts(env)[0],'最初の図');assert.equal(env.els.status.textContent,'履歴表示中');
+ assert.equal(env.historyUrl,'/whiteboard/'+ids[0]);assert.deepEqual(env.historyPushes,['/whiteboard/'+ids[0]]);
+ assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,false);
  assert.equal(app.getState().rev,'2');assert.ok(!bodies.some(b=>b.includes('write_view')));
  await app.navigateHistory(1);assert.equal(texts(env)[0],'最初の図');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');assert.equal(env.els.status.textContent,'接続中');
+ assert.equal(env.historyUrl,'/whiteboard/'+ids[1]);assert.equal(env.els['history-next'].disabled,true);
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');
  const env2=makeEnv({endpoint:'',clientId:''});const a2=createApp(env2);await a2.navigateHistory(1);
  const badIdb={open:()=>{const r={};queueMicrotask(()=>{r.error=new Error('x');r.onerror();});return r;}};
@@ -631,12 +636,12 @@ function testHistoryDB(entries=[]){
  return {data,idb:{open:()=>{const r={result:db};queueMicrotask(()=>r.onsuccess());return r;}}};
 }
 async function waitUntil(predicate){const deadline=Date.now()+5000;while(Date.now()<deadline){if(predicate())return;await new Promise(r=>setTimeout(r,5));}assert.ok(predicate());}
-test('background archive sync, direct realtime transport and credential-free copy',async()=>{
+test('background archive sync, direct realtime transport and credential-free individual URL',async()=>{
  const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
  const a=tb(1,'archive A'),b=tb(2,'live B');const aid=await historyId(a),bid=await historyId(b);
- const {idb,data}=testHistoryDB([makeEntry(a,1,1)]);let copied='',copyFails=false,authHistory=true,pendingResolve;
+ const {idb,data}=testHistoryDB([makeEntry(a,1,1)]);let authHistory=true,pendingResolve;
  const remote=new Map([[aid,{id:aid,rev:'1',board:a}]]);const urls=[];
- const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,navigator:{clipboard:{writeText:async u=>{if(copyFails)throw Error();copied=u;}}},storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const req=JSON.parse(o.body);urls.push([String(url),req.action]);
   if(req.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'2',board:b})};
   if(req.action==='render_timing')return {ok:true};
@@ -645,12 +650,10 @@ test('background archive sync, direct realtime transport and credential-free cop
   if(req.action==='history_get')return {ok:true,json:async()=>({ok:true,entry:remote.get(req.id)})};
   throw Error('unexpected '+req.action);};
  const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live B');
- await env.els['copy-board-url'].listeners.click();assert.equal(copied,'');
+ await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid);assert.equal(env.els['history-next'].disabled,true);
  const timer=env.timers.find(t=>t[1]===1000);assert.ok(timer);await timer[0]();
- await waitUntil(()=>!env.els['copy-board-url'].disabled);await env.els['copy-board-url'].listeners.click();assert.equal(copied,'https://example.invalid/whiteboard/'+bid);
  assert.ok(urls.some(([u,a])=>u==='https://example.invalid/wb/'&&a==='read_view'));assert.ok(urls.some(([u,a])=>u==='https://example.invalid/exec'&&a==='history_put'));
- assert.equal(env.els['copy-board-url'].hidden,false);assert.equal(data.size,2);assert.equal(remote.size,2);
- copyFails=true;await env.els['copy-board-url'].listeners.click();assert.equal(env.els.status.textContent,'URLコピー失敗');
+ assert.equal(data.size,2);assert.equal(remote.size,2);assert.equal(env.els['history-prev'].disabled,false);
  authHistory=false;await app.syncArchive();assert.ok(env.timers.some(t=>t[1]===15000));
  env.document.hidden=true;await app.syncArchive();env.document.hidden=false;
  env.els['live-board'].listeners.click();assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');
@@ -660,11 +663,16 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
  for(const mode of ['local','remote','none','missing','bad-id','tampered']){
   const local=mode==='local'?testHistoryDB([{...makeEntry(a,4,1),remoteId:id}]):testHistoryDB();
   const env=makeEnv({indexedDB:mode==='none'?undefined:local.idb,crypto:globalThis.crypto,search:'?id='+id,historyThrow:mode==='missing',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});const actions=[];
-  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);return {ok:true,json:async()=>mode==='missing'?{ok:false}:mode==='bad-id'?{ok:true,entry:{id:'x'}}:mode==='tampered'?{ok:true,entry:{id,rev:'4',board:tb(5,'bad')}}:{ok:true,entry:{id,rev:'4',board:a}}};};
-  createApp(env);await waitUntil(()=>['個別の図','図を取得できません'].includes(env.els.status.textContent));
-  assert.equal(env.els['history-prev'].hidden,true);assert.equal(env.els['live-board'].hidden,false);assert.equal(env.es,undefined);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
-  if(['missing','bad-id','tampered'].includes(mode))assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
-  assert.deepEqual(actions,mode==='local'?[]:['history_get']);
+  const fail=['missing','bad-id','tampered'].includes(mode);
+  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);
+   if(j.action==='read_view')return {ok:true,json:async()=>fail?{ok:false}:{ok:true,rev:'4',board:a}};
+   return {ok:true,json:async()=>mode==='missing'?{ok:false}:mode==='bad-id'?{ok:true,entry:{id:'x'}}:mode==='tampered'?{ok:true,entry:{id,rev:'4',board:tb(5,'bad')}}:{ok:true,entry:{id,rev:'4',board:a}}};};
+  createApp(env);await waitUntil(()=>texts(env)[0]==='snapshot'||env.els.status.textContent==='図を取得できません');
+  await new Promise(r=>setTimeout(r,30));
+  assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['live-board'].hidden,false);assert.ok(env.es);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
+  if(fail)assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
+  assert.deepEqual([...actions].sort(),mode==='local'?['read_view']:fail?['history_get','read_view','read_view']:['history_get','read_view']);
+  assert.ok(!actions.includes('write_view'));
  }
 });
 test('queued fallback previews only a newer post, preserves history, and restores live after replay',async()=>{
@@ -688,4 +696,130 @@ test('queued fallback previews only a newer post, preserves history, and restore
  await app.navigateHistory(1);pending={postId:'c',submittedAt:4,board:d};await app.syncArchive();assert.equal(env.els.status.textContent,'履歴表示中');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'new queue');
  fail=false;readFail=false;await app.syncArchive();await waitUntil(()=>texts(env)[0]==='live');
+});
+
+test('browser back/forward switches figure and URL; unknown id fetches or restores URL',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const boards=[tb(1,'A図'),tb(2,'B図'),tb(3,'C図')];
+ const ids=[];for(const b of boards)ids.push(await historyId(b));
+ const {idb}=testHistoryDB();
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?v=9&tv=1',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
+  if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
+  if(j.action==='render_timing')return {ok:true};
+  return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
+ const app=createApp(env);await flush();
+ await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});
+ await env.es.onmessage({data:JSON.stringify({rev:'3',board:boards[2]})});
+ await waitUntil(()=>env.historyUrl==='/whiteboard/'+ids[2]+'?tv=1');
+ const pop=async path=>{env.location.pathname=path;await env.window.listeners.popstate();await new Promise(r=>setTimeout(r,30));};
+ await pop('/whiteboard/'+ids[1]);assert.equal(texts(env)[0],'B図');assert.equal(env.els.status.textContent,'履歴表示中');
+ assert.equal(env.els['history-next'].disabled,false);assert.equal(env.els['history-prev'].disabled,false);
+ await pop('/whiteboard/'+ids[0]);assert.equal(texts(env)[0],'A図');assert.equal(env.els['history-prev'].disabled,true);
+ await pop('/whiteboard/'+ids[2]);assert.equal(texts(env)[0],'C図');assert.equal(env.els.status.textContent,'接続中');
+ assert.equal(env.els['history-next'].disabled,true);
+ await pop('/whiteboard/'+ids[2]);assert.equal(texts(env)[0],'C図');
+ await pop('/whiteboard/');assert.equal(texts(env)[0],'C図');assert.equal(env.historyUrl,'/whiteboard/'+ids[2]+'?tv=1');
+ await pop('/whiteboard/'+'f'.repeat(64));assert.equal(env.els.status.textContent,'図を取得できません');
+ assert.equal(texts(env)[0],'C図');assert.equal(env.historyUrl,'/whiteboard/'+ids[2]+'?tv=1');
+});
+
+test('snapshot arrows and popstate use archived entries; fetched figure joins history',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const a=tb(1,'古い図'),b=tb(2,'新しい図'),c=tb(3,'取得した図');
+ const aid=await historyId(a),bid=await historyId(b),cid=await historyId(c);
+ const {idb}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?id='+aid,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);return {ok:true,json:async()=>j.action==='history_get'&&j.id===cid?{ok:true,entry:{id:cid,rev:'3',board:c}}:{ok:false}};};
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='古い図');await flush();
+ assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,false);
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'新しい図');assert.equal(env.els.status.textContent,'履歴表示中');
+ assert.equal(env.historyUrl,'/whiteboard/'+bid);assert.equal(env.els['history-next'].disabled,true);
+ env.location.pathname='/whiteboard/'+aid;env.location.search='';
+ await env.window.listeners.popstate();await new Promise(r=>setTimeout(r,30));
+ assert.equal(texts(env)[0],'古い図');assert.equal(env.els.status.textContent,'履歴表示中');
+ env.location.pathname='/whiteboard/';
+ await env.window.listeners.popstate();await new Promise(r=>setTimeout(r,30));
+ assert.equal(texts(env)[0],'新しい図');assert.equal(env.els.status.textContent,'履歴表示中');
+ // A figure not in local history is fetched once and then browsable.
+ env.location.pathname='/whiteboard/'+cid;
+ await env.window.listeners.popstate();await waitUntil(()=>texts(env)[0]==='取得した図');
+ assert.equal(texts(env)[0],'取得した図');assert.equal(env.els.status.textContent,'履歴表示中');
+});
+
+test('popstate with no figure or no crypto leaves the board and URL alone',async()=>{
+ const env=makeEnv({endpoint:'',clientId:''});
+ createApp(env);
+ await env.window.listeners.popstate();await flush();
+ assert.equal(env.els.status.textContent,'未設定');assert.equal(env.historyUrl,undefined);
+ const env2=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env2.fetch=async(url,o)=>{const j=JSON.parse(o.body);
+  if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
+  return {ok:true,json:async()=>({ok:true,rev:'1',board})};};
+ createApp(env2);await flush();assert.equal(texts(env2)[0],'hi');assert.equal(env2.historyUrl,undefined);
+ env2.location.pathname='/whiteboard/'+'e'.repeat(64);
+ await env2.window.listeners.popstate();await new Promise(r=>setTimeout(r,30));
+ assert.equal(env2.els.status.textContent,'図を取得できません');assert.equal(env2.historyUrl,undefined);
+ env2.location.pathname='/whiteboard/';
+ await env2.window.listeners.popstate();await flush();
+ assert.equal(texts(env2)[0],'hi');assert.equal(env2.els.status.textContent,'接続中');
+});
+
+test('individual URL update failures do not break drawing',async()=>{
+ const env=makeEnv({endpoint:'',clientId:'',indexedDB:testHistoryDB().idb,crypto:{subtle:{digest:async()=>{throw Error('no');}}}});
+ const app=createApp(env);
+ await app.draw(tb(1,'描ける図'));await flush();
+ assert.equal(texts(env)[0],'描ける図');assert.equal(env.historyUrl,undefined);
+});
+
+test('arrow navigation still switches figure when pushState throws',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const a=tb(1,'古い図'),b=tb(2,'新しい図');const aid=await historyId(a);
+ const {idb}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,historyThrow:true,search:'?id='+aid,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='古い図');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'新しい図');
+});
+
+test('individual URL falls back to the live board only when the hash matches',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const a=tb(7,'ライブの図'),id=await historyId(a);
+ const run=async({endpoint='https://example.invalid/wb/',readView})=>{
+  const env=makeEnv({indexedDB:testHistoryDB().idb,crypto:globalThis.crypto,search:'?id='+id,storage:{'wb-session':JSON.stringify({endpoint,viewToken:'vt'})}});
+  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
+   if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
+   return readView();};
+  createApp(env);await waitUntil(()=>['個別の図','図を取得できません'].includes(env.els.status.textContent));
+  return env;
+ };
+ const match=await run({readView:async()=>({ok:true,json:async()=>({ok:true,rev:'7',board:a})})});
+ assert.equal(texts(match)[0],'ライブの図');assert.equal(match.els['history-next'].disabled,true);
+ const mismatch=await run({readView:async()=>({ok:true,json:async()=>({ok:true,rev:'8',board:tb(8,'別の図')})})});
+ assert.equal(mismatch.els.status.textContent,'図を取得できません');
+ const noBoard=await run({readView:async()=>({ok:true,json:async()=>({ok:true,rev:'0'})})});
+ assert.equal(noBoard.els.status.textContent,'図を取得できません');
+ const httpFail=await run({readView:async()=>({ok:false,json:async()=>({ok:true,rev:'7',board:a})})});
+ assert.equal(httpFail.els.status.textContent,'図を取得できません');
+ const thrown=await run({readView:async()=>{throw Error('down');}});
+ assert.equal(thrown.els.status.textContent,'図を取得できません');
+ const badProtocol=await run({endpoint:'ftp://example.invalid/wb/',readView:async()=>({ok:true,json:async()=>({ok:true,rev:'7',board:a})})});
+ assert.equal(badProtocol.els.status.textContent,'図を取得できません');
+});
+
+test('snapshot becomes live when the live board matches the displayed figure',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const a=tb(1,'表示中の図'),b=tb(2,'ライブの図');const aid=await historyId(a);
+ const {idb}=testHistoryDB([makeEntry(a,1,1)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?id='+aid,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const actions=[];
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);
+  if(j.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'2',board:b})};
+  return {ok:true,json:async()=>({ok:false})};};
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='表示中の図');await flush();
+ assert.equal(env.els['history-next'].disabled,false);
+ await app.syncArchive();assert.ok(!actions.includes('fallback_get'));
+ await env.es.onmessage({data:JSON.stringify({rev:'3',board:a})});await flush();
+ assert.equal(env.els.status.textContent,'接続中');assert.equal(env.els['history-next'].disabled,true);
+ await app.syncArchive();assert.ok(actions.includes('fallback_get'));
 });

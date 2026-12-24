@@ -111,7 +111,7 @@ const server = createServer((req, res) => {
     res.end(`window.BOARD_ENDPOINT='http://127.0.0.1:${server.address().port}/gas';window.GOOGLE_CLIENT_ID='dummy-client-id';`);
     return;
   }
-  if (url.pathname === '/app.js') {
+  if (url.pathname.endsWith('/app.js')) {
     res.setHeader('content-type', 'text/javascript');
     res.end(bundle.contents);
     return;
@@ -368,7 +368,7 @@ try {
       page.click('#update-board'),
     ]);
     await waitText(page, '更新後の図');
-    assert.match(page.url(), /[?&]v=\d+/);
+    assert.equal(await page.evaluate(()=>location.pathname),'/whiteboard/'+await historyId(state.board));
   });
 
   await check('PCではテレビ対策が無効（動画・タイマーなし）', async () => {
@@ -462,12 +462,21 @@ try {
     state.rev=102;state.board=c;
     await page.reload();await waitText(page,'履歴C');
     await page.waitForSelector('#history-prev:not([hidden])');
+    assert.equal(await page.locator('#copy-board-url').count(),0);
+    assert.equal(await page.locator('#history-next').isDisabled(),true);
+    assert.equal(await page.evaluate(()=>location.pathname),'/whiteboard/'+await historyId(c));
     await page.click('#history-prev');await waitText(page,'履歴B');
     await statusIs(page, '履歴表示中');
+    assert.equal(await page.evaluate(()=>location.pathname),'/whiteboard/'+await historyId(b));
+    assert.equal(await page.locator('#history-next').isDisabled(),false);
     await page.click('#history-prev');await waitText(page,'履歴A');
     await page.click('#history-next');await waitText(page,'履歴B');
     await page.click('#history-next');await waitText(page,'履歴C');
     await statusIs(page, '接続中');
+    assert.equal(await page.locator('#history-next').isDisabled(),true);
+    await page.goBack();await waitText(page,'履歴B');
+    assert.equal(await page.evaluate(()=>location.pathname),'/whiteboard/'+await historyId(b));
+    await page.goForward();await waitText(page,'履歴C');
     assert.equal(state.rev,102);assert.deepEqual(state.board,c);assert.equal(state.counts.writes,0);
   });
 
@@ -490,7 +499,7 @@ try {
   await check('個別URLを別ブラウザで開いてもライブ板に書き込まない',async()=>{
     const b=board(200,'共有履歴URL'),id=await historyId(b);archives.set(id,{id,rev:'200',board:b});
     const {context,page:p}=await newPage({width:390,height:844});
-    try{await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'共有履歴URL');assert.equal(await p.locator('#history-prev').isHidden(),true);assert.equal(await p.locator('#live-board').isVisible(),true);assert.equal(await p.evaluate(()=>window.__esList.length),0);assert.equal(await p.evaluate(()=>location.pathname),'/whiteboard/'+id);}
+    try{await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'共有履歴URL');assert.equal(await p.locator('#history-prev').isVisible(),true);assert.equal(await p.locator('#live-board').isVisible(),true);assert.equal(await p.evaluate(()=>window.__esList.length),1);assert.equal(await p.evaluate(()=>location.pathname),'/whiteboard/'+id);}
     finally{await context.close();}
   });
 

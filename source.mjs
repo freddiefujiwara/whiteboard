@@ -14,23 +14,38 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-const route=boardRoute(location),copyButton=document.getElementById('copy-board-url'),liveButton=document.getElementById('live-board');
+const route=boardRoute(location),liveButton=document.getElementById('live-board'),prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
 const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
 // A Pages 404 redirect serves the app at its base, then restore the clean URL.
 if(route.id&&new URLSearchParams(location.search).has('id')){
  const u=new URL(individualBoardUrl(location,route.id));u.search=location.search;u.searchParams.delete('id');u.hash=location.hash;
  try{history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
 }
-let archiveTimer=null,archiveSyncing=false,remoteIds=new Set(),currentId=null;
-let liveBoard=null,historyMode=false,fallbackPreview=null;
+let archiveTimer=null,archiveSyncing=false,currentId=null,urlPushPending=false;
+let liveBoard=null,historyMode=Boolean(route.id),fallbackPreview=null,entriesCache=[],currentIndex=-1;
 let historyWrites=Promise.resolve(), navigation=Promise.resolve();
 const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
 const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});scheduleArchive();};
 const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
-function refreshCopy(){copyButton.disabled=!currentId||!remoteIds.has(currentId);}
+async function refreshArrows(){
+ const stored=historyStore?await historyStore.list().catch(()=>[]):[];
+ entriesCache=liveBoard?[{board:liveBoard},...stored.filter(entry=>!sameBoard(entry.board,liveBoard))]:stored;
+ currentIndex=entriesCache.findIndex(entry=>sameBoard(entry.board,currentBoard));
+ prevButton.disabled=currentIndex<0||currentIndex>=entriesCache.length-1;
+ nextButton.disabled=currentIndex<=0;
+}
+function boardUrl(id){
+ const u=new URL(individualBoardUrl(location,id));u.search=location.search;u.searchParams.delete('id');u.searchParams.delete('v');
+ return u.pathname+u.search;
+}
+function setBoardUrl(id,push){
+ try{if(push)history.pushState(history.state,'',boardUrl(id));else history.replaceState(history.state,'',boardUrl(id));}catch{}
+}
+// Every figure gets its own /whiteboard/<sha256> URL in the address bar.
+// The hash (which may carry a magic link) is dropped so the URL is shareable.
 function updateLink(board){
- currentId=null;refreshCopy();
- if(historyEnabled)historyId(board,env.crypto).then(id=>{if(currentBoard===board){currentId=id;refreshCopy();}}).catch(()=>{});
+ currentId=null;
+ if(historyEnabled)historyId(board,env.crypto).then(id=>{if(currentBoard===board){currentId=id;if(!urlPushPending)setBoardUrl(id,false);}}).catch(()=>{});
 }
 async function historyRequest(action,params){
  const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action,token:realtime.viewToken,...params})});
@@ -44,7 +59,7 @@ async function syncArchive(){
  if(!historyEnabled||!linked||document.hidden||archiveSyncing)return;
  archiveSyncing=true;
  try{
-  if(!route.id)await reconcileFallback({historyRequest,fetch,AbortSignal,session:realtime,
+  if(!route.id||!historyMode)await reconcileFallback({historyRequest,fetch,AbortSignal,session:realtime,
    onPending:pending=>enqueue(async()=>{
     if(Number(pending.submittedAt)<=Number(rev)||fallbackPreview===pending.postId)return;
     fallbackPreview=pending.postId;liveBoard=pending.board;
@@ -56,33 +71,47 @@ async function syncArchive(){
     fallbackPreview=null;rev='';poll();
    }),
   }).catch(()=>{});
-  await historyWrites;const remote=await syncHistoryRound(historyStore,historyRequest);remoteIds=new Set(remote.map(e=>e.id));refreshCopy();
+  await historyWrites;await syncHistoryRound(historyStore,historyRequest);await refreshArrows();
  }
  catch{}finally{archiveSyncing=false;scheduleArchive(15000);}
+}
+async function fetchSnapshot(id){
+ const r=await historyRequest('history_get',{id});
+ if(!r.ok||r.entry?.id!==id||await historyId(r.entry.board)!==id)throw Error('not found');
+ await draw(r.entry.board);saveHistory(r.entry.board,r.entry.rev);await historyWrites;
+}
+// A figure that is still the live board may not be archived yet; accept it
+// only when its content hash matches the requested individual URL.
+async function drawLiveIfMatches(){
+ try{
+  const u=new URL(realtime.endpoint);if(!['https:','http:'].includes(u.protocol))return false;
+  const res=await fetch(u,{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000),
+   headers:{'Content-Type':'text/plain;charset=UTF-8'},
+   body:JSON.stringify({action:'read_view',token:realtime.viewToken})});
+  const j=await res.json();
+  if(!res.ok||!j.ok||!j.board||await historyId(j.board)!==route.id)return false;
+  liveBoard=j.board;rev=j.rev;await draw(j.board);saveHistory(j.board,rev);await historyWrites;return true;
+ }catch{return false;}
 }
 async function openSnapshot(){
  status.textContent='履歴取得中';
  try{
   const local=historyStore?await findLocalHistory(historyStore,route.id):null;
-  if(local){if(local.remoteId)remoteIds.add(route.id);await draw(local.board);}
-  else{const r=await historyRequest('history_get',{id:route.id});if(!r.ok||r.entry?.id!==route.id||await historyId(r.entry.board)!==route.id)throw Error('not found');remoteIds.add(route.id);await draw(r.entry.board);saveHistory(r.entry.board,r.entry.rev);}
+  if(local)await draw(local.board);else await fetchSnapshot(route.id);
   status.textContent='個別の図';
- }catch{status.textContent='図を取得できません';}
- scheduleArchive();
+ }catch{status.textContent=await drawLiveIfMatches()?'個別の図':'図を取得できません';}
+ await refreshArrows();scheduleArchive();
 }
 function startAuthed(){
- if(route.id){openSnapshot();return;}
+ // Individual URLs still track the live board in the background (read-only),
+ // so arrows can return to the newest figure and new arrivals are archived.
+ if(route.id){openSnapshot();connectSse();poll();scheduleArchive();return;}
  if(historyStore)enqueue(async()=>{
   const entries=await historyStore.list().catch(()=>[]);
   if(!currentBoard&&entries.length){await draw(entries[0].board);status.textContent='接続待ち';}
  }).catch(()=>{});
  connectSse();poll();scheduleArchive();
 }
-copyButton.addEventListener('click',async()=>{
- if(!currentId||!remoteIds.has(currentId))return;
- try{await env.navigator.clipboard.writeText(individualBoardUrl(location,currentId));status.textContent='URLをコピーしました';}
- catch{status.textContent='URLコピー失敗';}
-});
 liveButton.addEventListener('click',()=>location.replace(new URL(route.base,location.href).href));
 let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
@@ -161,7 +190,7 @@ async function draw(scene){
  });
  textLayer.replaceChildren(...textEls.map(t=>t.el));
  if(changed)fit();else{canvas.renderAll();layoutTextLayer();}
- updateLink(scene);
+ updateLink(scene);refreshArrows();
 }
 // Only the realtime server publishes live revisions. A local cached history
 // can be drawn immediately at startup but must not override a live response.
@@ -171,11 +200,13 @@ function acceptBoard(j){return enqueue(async()=>{
  // History navigation never republishes a board or manufactures a revision.
  if(!historyMode)await draw(j.board);
  fallbackPreview=null;liveBoard=j.board;rev=j.rev;last=Date.now();saveHistory(j.board,rev);
- document.body.dataset.revision=rev;return !historyMode;
+ document.body.dataset.revision=rev;refreshArrows();
+ if(historyMode&&sameBoard(j.board,currentBoard))historyMode=false;
+ return !historyMode;
 });}
 function delay(){return errors>2?2000:500;}
 async function poll(){
- if(document.hidden||!linked||route.id||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
+ if(document.hidden||!linked||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
  try{
   const u=new URL(realtime.endpoint);if(!['https:','http:'].includes(u.protocol))throw Error();
   const requested=performance.now();
@@ -202,7 +233,7 @@ async function poll(){
 let realtime=null, sseHealthy=false;
 function showAuthed(){
  const postLink=document.getElementById('post-link');postLink.href=new URL(route.base+'post/',location.href).href;postLink.hidden=false;
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('history-prev').hidden=Boolean(route.id);document.getElementById('history-next').hidden=Boolean(route.id);copyButton.hidden=!historyEnabled;liveButton.hidden=!route.id;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;prevButton.hidden=false;nextButton.hidden=false;liveButton.hidden=!route.id;
 }
 async function onCredential(resp){
  status.textContent='確認中';
@@ -279,8 +310,8 @@ async function checkVersion(){
  }catch{}finally{checkingVersion=false;}
 }
 update.addEventListener('click',()=>{
- const next=new URL(location.href);
- next.searchParams.set('v',String(Date.now()));
+ const next=new URL(route.base,location.href);
+ next.search=location.search;next.searchParams.delete('id');next.searchParams.set('v',String(Date.now()));
  location.replace(next.href);
 });
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVersion();});
@@ -293,24 +324,47 @@ if(validBuild(currentBuild)){
 
 function navigateHistory(delta){
  const step=async()=>{
-  await historyWrites;
-  const stored=historyStore?await historyStore.list().catch(()=>[]):[];
-  if(!stored.length)return;
+  await historyWrites;await refreshArrows();
+  if(!entriesCache.length)return;
   // The authoritative live board is the rightmost position, regardless of
   // prior replays of an older snapshot. All other positions are local-only.
-  const entries=liveBoard?[{board:liveBoard},...stored.filter(entry=>!sameBoard(entry.board,liveBoard))]:stored;
-  const index=Math.max(0,entries.findIndex(entry=>sameBoard(entry.board,currentBoard)));
-  const target=Math.min(Math.max(index+delta,0),entries.length-1);
+  const index=Math.max(0,currentIndex);
+  const target=Math.min(Math.max(index+delta,0),entriesCache.length-1);
   if(target===index)return;
-  await draw(entries[target].board);
-  historyMode=target!==0;status.textContent=historyMode?'履歴表示中':'接続中';
+  urlPushPending=true;
+  await draw(entriesCache[target].board);
+  historyMode=target!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';
+  if(historyEnabled){currentId=await historyId(entriesCache[target].board,env.crypto);setBoardUrl(currentId,true);}
+  urlPushPending=false;
+  await refreshArrows();
  };
  return enqueue(step);
 }
-document.getElementById('history-prev').addEventListener('click',()=>navigateHistory(1));
-document.getElementById('history-next').addEventListener('click',()=>navigateHistory(-1));
+prevButton.addEventListener('click',()=>navigateHistory(1));
+nextButton.addEventListener('click',()=>navigateHistory(-1));
+// Browser back/forward moves between individual figure URLs.
+async function onPopState(){
+ const id=boardRoute(location).id;
+ if(id&&id===currentId)return;
+ await historyWrites;await refreshArrows();
+ if(!id){
+  if(entriesCache.length){await draw(entriesCache[0].board);if(historyEnabled)currentId=await historyId(entriesCache[0].board,env.crypto);historyMode=!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();}
+  return;
+ }
+ if(historyEnabled){
+  for(let i=0;i<entriesCache.length;i++){
+   if(await historyId(entriesCache[i].board,env.crypto)===id){
+    await draw(entriesCache[i].board);currentId=id;historyMode=i!==0||!liveBoard;status.textContent=historyMode?'履歴表示中':'接続中';await refreshArrows();return;
+   }
+  }
+ }
+ try{await fetchSnapshot(id);currentId=id;historyMode=true;status.textContent='履歴表示中';}
+ catch{status.textContent='図を取得できません';if(currentId)setBoardUrl(currentId,false);}
+ await refreshArrows();
+}
+window.addEventListener('popstate',()=>enqueue(onPopState));
 
-document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.reload();});
+document.getElementById('logout').addEventListener('click',()=>{try{env.google.accounts.id.disableAutoSelect();}catch{}try{localStorage.removeItem('wb-session');}catch{}location.replace(new URL(route.base,location.href).href);});
 
 document.getElementById('pptx-save').addEventListener('click',async()=>{
  if(!currentBoard){status.textContent='図がありません';return;}
