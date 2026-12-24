@@ -4,15 +4,15 @@ import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
 import {createScreenSession,isLoggedIn} from './session.mjs';
-import {boardDimensions} from './board-size.mjs';
+import {createBoardRenderer} from './board-renderer.mjs';
 import {request,reconcileFallback} from './post-transport.mjs';
 import {isHistoryId,historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
 
 export function createApp(env){
-const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
-const root=document.getElementById('stage'), status=document.getElementById('status'), textLayer=document.getElementById('text-layer');
-let {width:WIDTH,height:HEIGHT}=boardDimensions();
-const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
+const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
+const root=document.getElementById('stage'), status=document.getElementById('status');
+const renderer=createBoardRenderer(env,root,document.getElementById('text-layer'));
+const {fit,element,layoutTextLayer}=renderer;
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
 const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link'),deleteButton=document.getElementById('delete-board');editLink.href=new URL(route.base+'post/',location.href).href;const prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
@@ -141,11 +141,6 @@ function startAuthed(){
  }).catch(()=>{});
  connectSse();poll();scheduleArchive();
 }
-let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
-const imageElements=new Map();
-const IMAGE_DATA_URI=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
-const MAX_IMAGE_DATA_URI_LENGTH=120000;
-const MAX_CACHED_IMAGES=24;
 // The key stays in this tab's memory; normal viewers never send telemetry.
 const fragment=new URLSearchParams(location.hash.slice(1));
 const timingCandidate=fragment.get('measure');
@@ -164,60 +159,10 @@ function reportTiming(revision,requested,received,rendered){
  fetch(window.BOARD_ENDPOINT,{method:'POST',mode:'no-cors',credentials:'omit',
   headers:{'Content-Type':'text/plain;charset=UTF-8'},body,keepalive:true}).catch(()=>{});
 }
-function layoutTextLayer(){
- for(const {el,o} of textEls){
-  el.style.left=`${view.ox+o.x*view.r}px`;el.style.top=`${view.oy+o.y*view.r}px`;
-  el.style.width=`${o.w*view.r}px`;el.style.fontSize=`${o.h*view.r}px`;
- }
-}
-function fit(){
- const w=root.clientWidth,h=root.clientHeight;
- const r=Math.min(w/WIDTH,h/HEIGHT);
- view={r,ox:(w-WIDTH*r)/2,oy:(h-HEIGHT*r)/2};
- canvas.setDimensions({width:w,height:h});
- canvas.setViewportTransform([r,0,0,r,view.ox,view.oy]);canvas.renderAll();layoutTextLayer();
-}
-function validateImageSource(src){
- if(typeof src!=='string'||!IMAGE_DATA_URI.test(src)||src.length>MAX_IMAGE_DATA_URI_LENGTH)throw Error('invalid image');
-}
-function cacheDecodedImage(src,image){
- if(imageElements.size>=MAX_CACHED_IMAGES)imageElements.delete(imageElements.keys().next().value);
- imageElements.set(src,image);
-}
-async function element(o){
- const common={left:o.x,top:o.y,originX:'left',originY:'top',objectCaching:false,selectable:false,evented:false,fill:o.color};
- switch(o.type){
-  case 'rect':return new env.Rect({...common,width:o.w,height:o.h,rx:14,ry:14});
-  case 'text':return new env.Textbox(o.text,{...common,width:o.w,fontSize:o.h,fontFamily:'Arial, sans-serif',fontWeight:'600'});
-  case 'line':return new env.Line([o.x,o.y,o.x+o.w,o.y+o.h],{stroke:o.color,strokeWidth:4,selectable:false,evented:false});
-  case 'image': {
-    validateImageSource(o.src);
-    if(!imageElements.has(o.src)){
-      const image=new Image();
-      image.src=o.src;
-      await image.decode();
-      cacheDecodedImage(o.src,image);
-    }
-    const image=imageElements.get(o.src);
-    return new env.FabricImage(image,{...common,scaleX:o.w/image.naturalWidth,scaleY:o.h/image.naturalHeight});
-  }
-  default:throw Error('unknown object');
- }
-}
 async function draw(scene){
- if(scene?.schema!==1||scene.demo!==true||!Array.isArray(scene.objects)||scene.objects.length>50)throw Error('invalid scene');
- const dimensions=boardDimensions(scene);
- const list=await Promise.all(scene.objects.map(async o=>{
-  const sig=JSON.stringify(o),saved=old.get(o.id);return [o.id,saved?.sig===sig?saved:{sig,obj:await element(o)}];
- }));
- const changed=WIDTH!==dimensions.width;
- WIDTH=dimensions.width;HEIGHT=dimensions.height;
- currentBoard=scene;canvas.remove(...canvas.getObjects());canvas.add(...list.map(([,o])=>o.obj));old=new Map(list);
- textEls=scene.objects.filter(o=>o.type==='text'&&o.text).map(o=>{
-  const el=document.createElement('div');el.className='wb-text';el.textContent=o.text;return {el,o};
- });
- textLayer.replaceChildren(...textEls.map(t=>t.el));
- if(changed)fit();else{canvas.renderAll();layoutTextLayer();}
+ const {dimensions,objects}=renderer.prepare(scene);
+ const list=await objects;
+ currentBoard=scene;renderer.paint(scene,dimensions,list);
  updateLink(scene);refreshArrows();
 }
 // Only the realtime server publishes live revisions. A local cached history
