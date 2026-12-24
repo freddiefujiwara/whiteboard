@@ -43,3 +43,21 @@ test('insert history uses realtime then GAS fallback, rejected does not fall bac
  assert.equal((await insertHistory({...env,fetch:fb})).route,'gas');
  await assert.rejects(insertHistory({...env,fetch:async()=>fake({},403)}),RejectedPost);
 });
+
+
+test('history update is realtime first, safe fallback with same id and digest, definitive rejection never falls back',async()=>{
+ const {updateHistory}=await import('../post-transport.mjs');
+ const id='a'.repeat(64),expectedContentId='b'.repeat(64);
+ const calls=[];let fallback=0;
+ const args={...env,id,expectedContentId,onFallback:()=>fallback++};
+ const ok=async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return fake({ok:true,entry:{id}});};
+ assert.equal((await updateHistory({...args,fetch:ok})).route,'realtime');assert.equal(calls[0][0],env.session.endpoint);
+ const fail=async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return u===env.session.endpoint?fake({},502):fake({ok:true,entry:{id}});};
+ assert.equal((await updateHistory({...args,fetch:fail})).route,'gas');assert.equal(calls.at(-1)[0],env.gateway);
+ assert.deepEqual(calls.at(-2)[1],calls.at(-1)[1]);assert.equal(fallback,1);
+ assert.equal((await updateHistory({...env,id,expectedContentId,fetch:fail})).route,'gas');
+ for(const rejection of [fake({ok:false,error:'history conflict'}),fake({},403)]){
+  await assert.rejects(updateHistory({...args,fetch:async()=>rejection}),RejectedPost);
+ }
+ assert.equal(fallback,1);
+});

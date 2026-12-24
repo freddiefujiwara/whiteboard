@@ -193,3 +193,15 @@ test('new Pages keeps editing disabled when GAS does not advertise it, even for 
  assert.equal(JSON.parse(a.els.json.value).objects[0].text,'edited but disabled');
  await a.els['save-history'].listeners.click();assert.equal(a.calls.length,1);
 });
+
+
+test('save same URL uses direct GAS backup after unavailable realtime response',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const id=await historyId(board);let updates=0;
+ const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},
+  reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:++updates===1?Promise.reject(Error('network')):{ok:true,entry:{id}}});
+ createPostApp(a.e);await waitForEditor(a.els);await a.els['save-history'].listeners.click();
+ assert.equal(a.els.status.textContent,'同じURLで履歴を保存しました');assert.equal(updates,2);
+ assert.deepEqual(a.calls.at(-1),a.calls.at(-2));
+});

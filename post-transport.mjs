@@ -56,6 +56,13 @@ export async function insertHistory({fetch,AbortSignal,gateway,session,board,onF
   ()=>request(fetch,AbortSignal,gateway,body),
   onFallback);
 }
+export async function updateHistory({fetch,AbortSignal,gateway,session,id,expectedContentId,board,onFallback=()=>{}}){
+ const body={action:'history_update',token:session.viewToken,id,expectedContentId,board};
+ return withGasFallback(
+  ()=>request(fetch,AbortSignal,session.endpoint,body),
+  ()=>request(fetch,AbortSignal,gateway,body),
+  onFallback);
+}
 export async function reconcileFallback({historyRequest,fetch,AbortSignal,session,onPending,onSettled}){
  const {ok,pending}=await historyRequest('fallback_get',{});
  if(!ok||!pending)return;

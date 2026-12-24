@@ -1073,3 +1073,44 @@ test('cached original is replaced on direct reopen and current live is a display
  await env.es.onmessage({data:JSON.stringify({action:'show_history',id:liveId,cursor:1})});
  assert.equal(app.getState().rev,'3');assert.equal(texts(env)[0],'live');
 });
+
+
+test('history edit SSE and missed-notification polling refresh immediately while preserving live and URL',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const old=tb(1,'original'),live=tb(3,'live'),edit=tb(1,'updated'),again=tb(1,'updated again');
+ const id=await historyId(old),liveId=await historyId(live);
+ let entry={id,rev:'1',board:old},cursor=10,notice=null,reads=0,blocked=null,entered=false,advertise=false;
+ const {idb}=testHistoryDB([makeEntry(old,1,1)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?id='+id,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);let result={ok:true};
+  if(j.action==='read_view')result={ok:true,rev:'3',board:live,...(advertise?{historyCursor:cursor}:{}),...(notice&&j.historyAfter<cursor?{historyChanged:notice}:{})};
+  if(j.action==='history_list'){reads++;if(blocked){entered=true;await blocked;}result={ok:true,entries:[entry,{id:liveId,rev:'3',board:live}]};}
+  if(j.action==='history_get')result={ok:true,entry:j.id===id?entry:{id:liveId,rev:'3',board:live}};
+  return {ok:true,json:async()=>result};
+ };
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='original');await app.syncArchive();const before=reads;
+ await env.es.onmessage({data:JSON.stringify({action:'history_updated',id:'bad',cursor:11})});assert.equal(reads,before);
+ await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor:10.5})});assert.equal(reads,before);
+ await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor:10})});assert.ok(reads>before);advertise=true;
+ entry={id,rev:'1',contentId:await historyId(edit),board:edit};cursor=11;
+ await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor})});await waitUntil(()=>texts(env)[0]==='updated');
+ assert.equal(app.getState().rev,'3');assert.equal(env.historyUrl,'/whiteboard/'+id);
+ const n=reads;await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor})});assert.equal(reads,n);
+ entry={id,rev:'1',contentId:await historyId(again),board:again};cursor=12;notice={action:'history_updated',id,cursor};
+ await app.poll();await waitUntil(()=>texts(env)[0]==='updated again');assert.equal(app.getState().rev,'3');
+ let release;blocked=new Promise(r=>release=r);
+ const inflight=app.syncArchive();await waitUntil(()=>entered);
+ cursor=13;await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor})});
+ release();blocked=null;await inflight;
+ assert.ok(env.timers.some(t=>t[1]===0));await env.timers.findLast(t=>t[1]===0)[0]();
+ assert.equal(texts(env)[0],'updated again');
+});
+
+test('initial read establishes the archive notification baseline without replaying older edits',async()=>{
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ const requests=[];
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);requests.push(j);return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'live'),historyCursor:8})};};
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live');
+ await app.poll();assert.equal(requests.filter(j=>j.action==='read_view').at(-1).historyAfter,8);
+});

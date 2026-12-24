@@ -37,7 +37,7 @@ export function installLocalHistory(app){
 // Shared history on GAS: background sync, single snapshots and fallback posts.
 export function installArchive(app){
  const {io,view,address}=app;
- let timer=null,syncing=false;
+ let timer=null,syncing=false,refreshRequested=false;
  app.historyRequest=async(action,params)=>{
   const r=await jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action,token:view.realtime.viewToken,...params},{signal:io.AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('history unavailable');return r.json();
@@ -45,6 +45,13 @@ export function installArchive(app){
  app.scheduleArchive=(ms=1000)=>{
   if(!app.historyEnabled||!view.linked||io.document.hidden||timer!==null||syncing)return;
   timer=io.setTimeout(()=>{timer=null;return app.syncArchive();},ms);
+ };
+ // Push invalidations reuse the authoritative, serialized archive sync.
+ // If a sync is already in flight, do one more round immediately after it.
+ app.refreshArchiveNow=()=>{
+  if(timer!==null){io.clearTimeout(timer);timer=null;}
+  if(syncing){refreshRequested=true;return;}
+  return app.syncArchive();
  };
  // A post that only reached GAS is previewed until the realtime server takes it.
  const reconcile=()=>reconcileFallback({historyRequest:app.historyRequest,fetch:io.fetch,AbortSignal:io.AbortSignal,session:view.realtime,
@@ -76,7 +83,7 @@ export function installArchive(app){
    if(!address.route.id||!view.historyMode)await reconcile().catch(()=>{});
    await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated);await app.refreshArrows();
   }
-  catch{}finally{syncing=false;app.scheduleArchive(15000);}
+  catch{}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
  };
  app.fetchSnapshot=async id=>{
   const r=await app.historyRequest('history_get',{id});
