@@ -166,3 +166,58 @@ test('manager without a change callback still tracks other tabs',()=>{
  listeners.storage({key:'wb-session'});
  assert.equal(shared.session.viewToken,'v');
 });
+
+test('transient failures never drop the saved session or admin permission',async()=>{
+ const tick=()=>new Promise(r=>setTimeout(r,0));
+ // Network failure during credential exchange: credential is kept.
+ const a=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',credential:'cred'})}});
+ a.env.fetch=async()=>{throw Error('down');};
+ const sharedA=createSharedSession(a.env);sharedA.restore();await tick();
+ assert.deepEqual(JSON.parse(a.store.get('wb-session')),{endpoint:'e',viewToken:'v',credential:'cred'});
+ await assert.rejects(sharedA.adminRequest('magic_admin_status'));
+ assert.equal(JSON.parse(a.store.get('wb-session')).credential,'cred');
+ // GAS error other than forbidden (busy/500) also keeps the admin token.
+ const b=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',adminToken:'at'})},
+  reply:()=>({ok:false,error:'busy'})});
+ const sharedB=createSharedSession(b.env);sharedB.restore();
+ await assert.rejects(sharedB.adminRequest('magic_admin_status'));
+ assert.equal(JSON.parse(b.store.get('wb-session')).adminToken,'at');
+ await assert.rejects(sharedB.loginGoogle('cred'));
+ assert.equal(JSON.parse(b.store.get('wb-session')).adminToken,'at');
+});
+test('restore exchanges a saved credential for an admin token in the background',async()=>{
+ const tick=()=>new Promise(r=>setTimeout(r,0));
+ const changes=[];
+ const a=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',credential:'cred'})}});
+ const shared=createSharedSession(a.env,s=>changes.push(s));
+ const saved=shared.restore();
+ assert.equal(saved.credential,'cred');
+ await tick();await tick();
+ const stored=JSON.parse(a.store.get('wb-session'));
+ assert.equal(stored.adminToken,'at');assert.equal(stored.credential,undefined);
+ assert.equal(changes.at(-1).adminToken,'at');
+ assert.equal(a.calls[0].action,'auth');
+});
+test('admin request rolls the admin token forward',async()=>{
+ let n=0;
+ const a=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'e',viewToken:'v',adminToken:'old'})},
+  reply:()=>({ok:true,active:true,token:'x'.repeat(40),adminToken:'new'+(++n)})});
+ const shared=createSharedSession(a.env);shared.restore();
+ await shared.adminRequest('magic_admin_status');
+ assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'new1');
+ await shared.adminRequest('magic_admin_status');
+ assert.equal(a.calls.at(-1).adminToken,'new1');
+ assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'new2');
+});
+test('login merges against the freshest saved session, not a stale tab copy',async()=>{
+ const a=managerEnv({reply:body=>body.action==='magic'
+  ?{ok:true,endpoint:'https://example.invalid/live',viewToken:'v',admin:false}
+  :{ok:true,endpoint:'https://example.invalid/live',viewToken:'v',admin:true,adminToken:'at'}});
+ const shared=createSharedSession(a.env);shared.restore();
+ await shared.loginMagic('tok');
+ // Another tab then gains admin permission; this tab must not clobber it.
+ a.store.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'v',adminToken:'at',admin:true}));
+ const again=await shared.loginMagic('tok');
+ assert.equal(again.adminToken,'at');
+ assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');
+});

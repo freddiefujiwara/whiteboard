@@ -26,8 +26,8 @@ export function createMagicAdmin(env){
  // the background instead of making this screen wait behind a login UI.
  const unlock=async()=>{
   unlocked=true;busy=true;status.textContent='管理者認証済み';refresh();
-  try{await load('magic_admin_status');}
-  catch{if(unlocked){unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}}
+  try{await load('magic_admin_status');if(unlocked)status.textContent='管理者認証済み';}
+  catch(error){if(unlocked){if(error.authRejected){unlocked=false;token=null;status.textContent='セッションが切れました。Googleで再ログインしてください。';startLogin();}else status.textContent='状態を確認できません。セッションは保持しています。再読み込みしてください。';}}
   finally{finish();}
  };
  const adminProof=session=>session?.adminToken??session?.credential??null;
@@ -52,7 +52,7 @@ export function createMagicAdmin(env){
   const result=await shared.adminRequest(action,fields);
   if(result.active===true&&typeof result.token==='string'&&result.token.length>=32)token=result.token;
   else if(result.active===false&&result.token===null)token=null;
-  else throw Error('invalid response');
+  else throw Object.assign(Error('invalid response'),{authRejected:true});
  };
  const authenticate=response=>{
   if(!busy&&typeof response?.credential==='string')return shared.authenticate(response);
@@ -73,7 +73,7 @@ export function createMagicAdmin(env){
    const fields={expectedToken:token};
    if(action!=='revoke')fields.newToken=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('');
    await load('magic_admin_'+action,fields);status.textContent=action==='revoke'?'リンクを無効化しました':'リンクを発行しました';
-  }catch{if(unlocked){unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';startLogin();}}
+  }catch(error){if(unlocked){if(error.authRejected){unlocked=false;token=null;status.textContent='結果を確認できません。Googleで再ログインして現在の状態を確認してください。';startLogin();}else status.textContent='結果を確認できません。セッションは保持しています。再読み込みして現在の状態を確認してください。';}}
   finally{finish();}
  };
  const copy=async()=>{

@@ -70,7 +70,7 @@ export function clearSession(storage){writeSession(storage,null);}
 async function postJson(env,body){
  const res=await env.fetch(env.window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:env.AbortSignal.timeout(30000),body:JSON.stringify(body)});
  const data=await res.json();
- if(!res.ok||data?.ok!==true)throw Error(data?.error||'auth failed');
+ if(!res.ok||data?.ok!==true)throw Object.assign(Error(data?.error||'auth failed'),{authRejected:data?.error==='forbidden'});
  return data;
 }
 // The single session manager all three screens use. onChange(session) fires
@@ -78,7 +78,7 @@ async function postJson(env,body){
 // same state immediately; a screen handles its own login/logout directly.
 export function createSharedSession(env,onChange=()=>{}){
  const storage=env.localStorage;
- let current=null,revision=0;
+ let current=null,revision=0,upgrading=false;
  const apply=(session,external=false)=>{current=session;revision++;if(external)onChange(session);return session;};
  const restore=()=>{
   let saved=readSession(storage);
@@ -86,22 +86,36 @@ export function createSharedSession(env,onChange=()=>{}){
    const legacy=readCredential(storage);
    if(legacy)saved=readSession(storage);
   }
-  return apply(saved);
+  apply(saved);
+  // A session saved before admin tokens existed holds only the ~1-hour
+  // Google credential. Exchange it for the 30-day admin token in the
+  // background on whichever screen opens first, instead of letting it
+  // expire and cutting only the magic screen.
+  if(isLoggedIn(saved)&&saved.credential&&!saved.adminToken&&env.window.BOARD_ENDPOINT&&!upgrading){
+   upgrading=true;
+   login({action:'auth',credential:saved.credential},true)
+    .catch(()=>{})
+    .finally(()=>{upgrading=false;});
+  }
+  return saved;
  };
- const login=async body=>{
+ const login=async(body,notify=false)=>{
   const started=revision;
   let data;
   try{data=await postJson(env,body);}
   catch(error){
-   // A rejected Google credential is expired/invalid: drop the admin proof
-   // but keep the shared viewing session logged in.
-   if(started===revision&&body.credential&&!current?.adminToken)apply(clearAdmin(storage));
+   // Only an explicit rejection means the credential expired; a transient
+   // network/GAS failure must never drop the saved session. If another
+   // tab changed the session meanwhile, its state wins.
+   if(error.authRejected&&started===revision&&body.credential&&!readSession(storage)?.adminToken)apply(clearAdmin(storage));
    throw error;
   }
   if(started!==revision)return current;
-  const session=mergeSession(current??readSession(storage),data,body.credential);
+  // Merge against the freshest saved session, not this tab's stale copy,
+  // so a login here cannot clobber another tab's newer permission.
+  const session=mergeSession(readSession(storage),data,body.credential);
   if(!isLoggedIn(session)||!/^https?:\/\//.test(session.endpoint))throw Error('auth failed');
-  return apply(writeSession(storage,session));
+  return apply(writeSession(storage,session),notify);
  };
  const manager={
   get session(){return current;},
@@ -112,12 +126,22 @@ export function createSharedSession(env,onChange=()=>{}){
   // screen obtained it. A rejected proof is dropped, not the session.
   adminRequest:async(action,fields={})=>{
    const started=revision;
-   const proof=current?.adminToken?{adminToken:current.adminToken}:{credential:current?.credential};
-   let data;
-   try{data=await postJson(env,{action,...proof,...fields});}
-   catch(error){if(started===revision)apply(clearAdmin(storage));throw error;}
+   const saved=readSession(storage)??current;
+   const proof=saved?.adminToken?{adminToken:saved.adminToken}:{credential:saved?.credential};
+   let result;
+   try{result=await postJson(env,{action,...proof,...fields});}
+   catch(error){
+    // Only an explicit rejection drops the admin proof; a transient
+    // failure keeps the shared session exactly as it was.
+    if(error.authRejected&&started===revision)apply(clearAdmin(storage));
+    throw error;
+   }
    if(started!==revision)throw Error('session changed');
-   return data;
+   // GAS re-issues the admin token on admin calls: rolling renewal keeps
+   // the same session alive instead of expiring 30 days after login.
+   if(typeof result.adminToken==='string'&&result.adminToken)
+    apply(writeSession(storage,mergeSession(readSession(storage),{adminToken:result.adminToken})));
+   return result;
   },
   logout:()=>{
    clearSession(storage);

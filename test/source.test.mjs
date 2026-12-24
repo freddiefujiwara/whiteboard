@@ -78,7 +78,7 @@ test('login flow: prompt, credential success and failure',async()=>{
  env.google=googleOk(env,cap);
  let authOk=true;
  env.fetch=async(url,o)=>{
-  if(o?.body?.includes('"auth"'))return {ok:true,json:async()=>authOk?{ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'}:{ok:false}};
+  if(o?.body?.includes('"auth"'))return {ok:true,json:async()=>authOk?{ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'}:{ok:false,error:'forbidden'}};
   return {ok:true,json:async()=>({ok:true,rev:'1',board})};
  };
  const app=createApp(env);
