@@ -7,7 +7,7 @@ function env(opts={}){
  const e={document,window,location:{href:'https://example.invalid/whiteboard/magic/'+(opts.hash??''),hash:opts.noHash?undefined:(opts.hash??'')},...(opts.noHistory?{}:{history:{replaceState:(a,b,u)=>{cap.replaced=u;}}}),fetch:async(u,o)=>{
   const b=JSON.parse(o.body);calls.push(b);
   if(b.action==='magic')return {ok:true,status:200,json:async()=>opts.magicFail?{ok:false,error:'forbidden'}:{ok:true,endpoint:'https://example.invalid/live',viewToken:'vt'}};
-  if(b.action==='magic_admin_status'&&opts.deferAdmin)await new Promise(r=>cap.unblock=r);
+  if(b.action==='magic_admin_status'&&opts.deferAdmin&&calls.length===1)await new Promise(r=>cap.unblock=r);
   if(b.action==='auth')return {ok:true,status:200,json:async()=>opts.fail?{ok:false,error:'forbidden'}:{ok:true,endpoint:'https://example.invalid/live',viewToken:'vt',admin:true,adminToken:'at'}};
   if(opts.fail||b.action==='magic_admin_'+opts.failAction)return {ok:true,status:200,json:async()=>({ok:false,error:'forbidden'})};
   if(b.action==='magic_admin_revoke')state.token=null;
@@ -42,19 +42,19 @@ test('confirms destructive actions, rejects login failures and handles browser/A
  const f=env({endpoint:''});createMagicAdmin(f.e);assert.equal(f.els.status.textContent,'認証未設定');
  const g=env({delay:true,empty:true});createMagicAdmin(g.e);assert.ok(g.cap.timer);g.e.window.google=g.google;g.cap.timer();await g.cap.login({credential:'x'});assert.equal(g.els.state.textContent,'未発行');
 });
-test('busy prevents another action, copy, login or logout during request',async()=>{
+test('busy prevents another action, copy or login, but logout takes effect immediately',async()=>{
  const {e,els,cap,calls}=env();let unblock;
  const original=e.fetch;e.fetch=async (...args)=>{if(JSON.parse(args[1].body).action==='magic_admin_rotate')await new Promise(r=>unblock=r);return original(...args)};
  const app=createMagicAdmin(e);await cap.login({credential:'x'});
  const p=app.mutate('rotate');await app.mutate('revoke');await app.copy();await app.authenticate({credential:'y'});els.logout.listeners.click();
- assert.equal(calls.length,2);assert.equal(els.management.hidden,false);unblock();await p;assert.equal(calls.length,3);
+ assert.equal(calls.length,2);assert.equal(els.management.hidden,true);unblock();await p;assert.equal(calls.length,3);assert.equal(els.management.hidden,true);
 });
 
 test('restores saved admin session on reload, clears it when expired',async()=>{
  const tick=()=>new Promise(r=>setTimeout(r,0));
  const a=env({storage:{'wb-magic-credential':'saved'}});createMagicAdmin(a.e);await tick();
  assert.equal(a.els.management.hidden,false);assert.equal(a.calls[0].credential,'saved');
- assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(JSON.parse(a.store.get('wb-session')).credential,'saved');assert.equal(a.calls[0].credential,'saved');assert.equal(a.store.has('wb-magic-credential'),false);
+ assert.equal(a.els.status.textContent,'管理者認証済み');assert.equal(a.calls[0].action,'auth');assert.equal(a.calls[1].adminToken,'at');assert.equal(JSON.parse(a.store.get('wb-session')).adminToken,'at');assert.equal(a.store.has('wb-magic-credential'),false);
  const b=env({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/',viewToken:'vt',credential:'stale'})},fail:true});createMagicAdmin(b.e);await tick();
  assert.equal(b.els.management.hidden,true);
  assert.deepEqual(JSON.parse(b.store.get('wb-session')),{endpoint:'https://example.invalid/',viewToken:'vt'});
@@ -139,7 +139,7 @@ test('magic link joins the same session without admin, Google login adds permiss
  assert.equal(JSON.parse(c.store.get('wb-session')).adminToken,'at');
 });
 
-test('no history object or hash, and storage events during a request are ignored',async()=>{
+test('missing history/hash is tolerated and cross-tab logout is not lost during admin status',async()=>{
  const tick=()=>new Promise(r=>setTimeout(r,0));
  const a=env({noHash:true});createMagicAdmin(a.e);await tick();
  assert.match(a.els.status.textContent,/Googleでログイン/);
@@ -149,7 +149,21 @@ test('no history object or hash, and storage events during a request are ignored
  createMagicAdmin(b.e);
  b.store.delete('wb-session');
  b.e.window.listeners.storage({key:'wb-session'});
- assert.equal(b.els.management.hidden,false);
+ assert.equal(b.els.management.hidden,true);
+ assert.equal(b.els.logout.hidden,true);
  b.cap.unblock();await tick();
- assert.equal(b.els.management.hidden,false);
+ assert.equal(b.els.management.hidden,true);
+ assert.equal(b.els['copy-link'].disabled,true);
+ assert.equal(b.store.has('wb-session'),false);
+});
+
+test('a different admin session is checked after the old request finishes',async()=>{
+ const a=env({deferAdmin:true,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt',adminToken:'old'})}});
+ createMagicAdmin(a.e);
+ a.store.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt',adminToken:'new'}));
+ a.e.window.listeners.storage({key:'wb-session'});
+ assert.equal(a.els.management.hidden,true);
+ a.cap.unblock();await new Promise(r=>setTimeout(r,0));
+ assert.equal(a.calls.at(-1).adminToken,'new');
+ assert.equal(a.els.management.hidden,false);
 });

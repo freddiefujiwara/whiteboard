@@ -171,7 +171,7 @@ test('poll branches: hidden, errors, unchanged, timing report',async()=>{
   return {ok:true,json:async()=>({ok:true,rev:String(env.revNext||1),board})};
  };
  const app=createApp(env);await flush();
- assert.ok(env.historyUrl.includes('magic=tok'));
+ assert.ok(!env.historyUrl.includes('magic=tok'));
  env.revNext=2;await app.poll();await flush();
  assert.ok(env.fetches.some(([u,o])=>o?.body?.includes('render_timing')));
  mode='same';await app.poll();
@@ -417,7 +417,7 @@ test('failed magic link falls back to normal login without a board',async()=>{
  createApp(env);await flush();
  assert.equal(env.els.login.hidden,false);
  assert.equal(env.els.logout.hidden,true);
- assert.equal(env.els.status.textContent,'ログイン');
+ assert.equal(env.els.status.textContent,'ログイン失敗');
  assert.ok(cap.btn);
  assert.deepEqual(texts(env),[]);
 });
@@ -856,6 +856,12 @@ test('other-tab login and logout reflect immediately',async()=>{
  env.storage.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'}));
  env.window.listeners.storage({key:'wb-session'});await flush();
  assert.equal(env.els.login.hidden,true);assert.equal(env.els.logout.hidden,false);
+ env.storage.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'new-vt'}));
+ env.window.listeners.storage({key:'wb-session'});
+ assert.equal(env.location.reloads,1);
+ env.storage.set('wb-session',JSON.stringify({endpoint:'https://other.invalid/wb/',viewToken:'new-vt'}));
+ env.window.listeners.storage({key:'wb-session'});
+ assert.equal(env.location.reloads,2);
  env.storage.delete('wb-session');
  env.window.listeners.storage({key:'wb-session'});
  assert.equal(env.location.replaced,'https://example.invalid/whiteboard/');

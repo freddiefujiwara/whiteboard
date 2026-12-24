@@ -3,7 +3,7 @@ import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
-import {createSharedSession,isLoggedIn} from './session.mjs';
+import {createScreenSession,isLoggedIn} from './session.mjs';
 import {boardDimensions} from './board-size.mjs';
 import {reconcileFallback} from './post-transport.mjs';
 import {isHistoryId,historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
@@ -263,23 +263,21 @@ let realtime=null, sseHealthy=false;
 function showAuthed(){
  document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;editLink.hidden=false;prevButton.hidden=false;nextButton.hidden=false;
 }
-const shared=createSharedSession(env,next=>{
- if(isLoggedIn(next)&&!linked){
-  document.getElementById('login').hidden=true;showAuthed();
-  realtime=next;linked=true;last=Date.now();startAuthed();
- }else if(!isLoggedIn(next)&&linked){
-  linked=false;location.replace(new URL(route.base,location.href).href);
- }
+const shared=createScreenSession(env,{
+ show(next,reason){
+  if(reason==='logout'||(!isLoggedIn(next)&&linked)){
+   linked=false;location.replace(new URL(route.base,location.href).href);
+  }else if(isLoggedIn(next)){
+   if(linked&&(next.endpoint!==realtime.endpoint||next.viewToken!==realtime.viewToken)){location.reload();return;}
+   document.getElementById('login').hidden=true;showAuthed();realtime=next;
+   if(!linked){linked=true;last=Date.now();startAuthed();}
+  }else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();
+  else status.textContent='未設定';
+ },
+ onPending:()=>{status.textContent='確認中';},
+ onFailure:()=>{status.textContent='ログイン失敗';},
 });
-async function onCredential(resp){
- status.textContent='確認中';
- try{
-  const session=await shared.loginGoogle(resp.credential);
-  document.getElementById('login').hidden=true;showAuthed();
-  realtime=session;linked=true; last=Date.now();
-  startAuthed();
- }catch{startLogin();status.textContent='ログイン失敗';}
-}
+const onCredential=resp=>shared.authenticate(resp);
 function connectSse(){
  if(!realtime?.endpoint)return;
  const u=new URL(realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
@@ -317,16 +315,7 @@ kaBtn.addEventListener('click',()=>{
  renderKa();
 });
 document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();scheduleArchive();}});
-const saved=shared.restore();
-const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
-if(magicToken&&window.BOARD_ENDPOINT){
- status.textContent='確認中';
- shared.loginMagic(magicToken)
-  .then(session=>{realtime=session;linked=true;last=Date.now();showAuthed();startAuthed();})
-  .catch(()=>startLogin());
-}else if(isLoggedIn(saved)){realtime=saved;linked=true;last=Date.now();showAuthed();startAuthed();}
-else if(window.BOARD_ENDPOINT&&saved?.credential)onCredential({credential:saved.credential});
-else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='未設定';
+shared.start();
 
 const update=document.getElementById('update-board');
 const buildVersion=doc=>doc.querySelector('meta[name="whiteboard-build"]')?.content;
@@ -400,7 +389,7 @@ async function onPopState(){
 }
 window.addEventListener('popstate',()=>enqueue(onPopState));
 
-document.getElementById('logout').addEventListener('click',()=>{shared.logout();location.replace(new URL(route.base,location.href).href);});
+document.getElementById('logout').addEventListener('click',()=>shared.logout());
 
 document.getElementById('pptx-save').addEventListener('click',async()=>{
  const board=currentBoard;

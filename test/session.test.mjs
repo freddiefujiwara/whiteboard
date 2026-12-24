@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {readSession,saveSession,saveCredential,readCredential,clearAdmin,clearSession,normalizeSession,mergeSession,isLoggedIn,hasAdmin,createSharedSession,watchBuildVersion} from '../session.mjs';
+import {readSession,saveSession,saveCredential,readCredential,clearAdmin,clearSession,normalizeSession,mergeSession,isLoggedIn,hasAdmin,createSharedSession,createScreenSession,watchBuildVersion} from '../session.mjs';
 function storage(initial={}){
  const store=new Map(Object.entries(initial));
  return {store,getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
@@ -78,6 +78,30 @@ test('shared manager: google and magic login, admin request, logout, other-tab c
  shared.logout();
  assert.equal(store.has('wb-session'),false);assert.equal(shared.session,null);
 });
+test('a late sign-in response cannot restore a logged-out session',async()=>{
+ const {env,store,listeners}=managerEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt'})}});
+ let resolve;env.fetch=()=>new Promise(r=>resolve=r);
+ const shared=createSharedSession(env);shared.restore();
+ const pending=shared.loginGoogle('dummy');
+ store.delete('wb-session');listeners.storage({key:'wb-session'});
+ resolve({ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/live',viewToken:'vt',adminToken:'at'})});
+ assert.equal(await pending,null);assert.equal(store.has('wb-session'),false);
+});
+
+test('magic exchange consumes only its fragment parameter and tolerates history failures',async()=>{
+ const {env}=managerEnv();
+ env.location={href:'https://example.invalid/whiteboard/post/?id=board#magic=dummy&sample=1',hash:'#magic=dummy&sample=1'};
+ let replaced,shown;
+ const screen=createScreenSession(env,{show:s=>shown=s,onFailure:()=>assert.fail(),onPending(){}});
+ env.history={state:{keep:true},replaceState(state,title,url){assert.deepEqual(state,{keep:true});replaced=url;throw Error('blocked');}};
+ // Supply history at setup, as in an actual browser.
+ await createScreenSession(env,{show:s=>shown=s,onFailure:()=>assert.fail(),onPending(){}}).start();
+ assert.equal(replaced,'/whiteboard/post/?id=board#sample=1');assert.equal(shown.viewToken,'vt');
+ await screen.start();assert.equal(shown.viewToken,'vt');
+ env.location.hash=undefined;
+ await screen.authenticate({token:'dummy'});assert.equal(shown.viewToken,'vt');
+});
+
 test('shared manager: legacy restore, rejected credential and admin proof',async()=>{
  const a=managerEnv({storage:{'wb-magic-credential':'legacy'}});
  const sharedA=createSharedSession(a.env);
