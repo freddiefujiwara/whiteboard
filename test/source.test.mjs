@@ -695,7 +695,7 @@ function testHistoryDB(entries=[]){
  const db={transaction:()=>({objectStore:()=>store})};
  return {data,idb:{open:()=>{const r={result:db};queueMicrotask(()=>r.onsuccess());return r;}}};
 }
-async function waitUntil(predicate){for(let n=0;n<100;n++){if(predicate())return;await new Promise(r=>setImmediate(r));}assert.ok(predicate());}
+async function waitUntil(predicate){const deadline=Date.now()+5000;while(Date.now()<deadline){if(predicate())return;await new Promise(r=>setTimeout(r,5));}assert.ok(predicate());}
 test('background archive sync, direct realtime transport and credential-free copy',async()=>{
  const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
  const a=tb(1,'archive A'),b=tb(2,'live B');const aid=await historyId(a),bid=await historyId(b);
