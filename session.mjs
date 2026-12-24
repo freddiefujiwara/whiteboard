@@ -1,4 +1,4 @@
-// Shared viewing and posting session. Google admin credentials never enter it.
+// Shared browser session for viewing, posting, and owner-only key management.
 export const SESSION_KEY='wb-session';
 export const LEGACY_CREDENTIAL_KEY='wb-magic-credential';
 const text=value=>typeof value==='string'&&value?value:null;
@@ -7,6 +7,10 @@ export function normalizeSession(raw){
  const session={};
  if(text(raw.endpoint))session.endpoint=raw.endpoint;
  if(text(raw.viewToken))session.viewToken=raw.viewToken;
+ if(raw.sessionToken!==undefined){
+  if(!/^[a-f0-9]{64}$/.test(raw.sessionToken)||!Number.isSafeInteger(raw.expiresAt)||raw.expiresAt<=Date.now()||!text(raw.authority))return null;
+  Object.assign(session,{sessionToken:raw.sessionToken,expiresAt:raw.expiresAt,canManage:raw.canManage===true,authority:raw.authority});
+ }
  return Object.keys(session).length?session:null;
 }
 export const isLoggedIn=session=>Boolean(session?.endpoint&&session?.viewToken);
@@ -21,16 +25,10 @@ function writeSession(storage,session){
  }catch{}
  return session;
 }
-export function mergeSession(previous,response){
- const next=normalizeSession(response)??{};
- if(!next.endpoint)next.endpoint=previous?.endpoint;
- if(!next.viewToken)next.viewToken=previous?.viewToken;
- return normalizeSession(next);
-}
 export function clearSession(storage){writeSession(storage,null);}
 
 export async function postJson(env,body){
- const res=await env.fetch(env.window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:env.AbortSignal.timeout(30000),body:JSON.stringify(body)});
+ const res=await env.fetch(env.window.BOARD_ENDPOINT,{...(body.action==='logout_session'?{keepalive:true}:{}),method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:env.AbortSignal.timeout(30000),body:JSON.stringify(body)});
  const data=await res.json();
  if(!res.ok||data?.ok!==true)throw Object.assign(Error(data?.error||'auth failed'),{authRejected:data?.error==='forbidden'});
  return data;
@@ -40,33 +38,63 @@ export async function postJson(env,body){
 // same state immediately; a screen handles its own login/logout directly.
 export function createSharedSession(env,onChange=()=>{}){
  const storage=env.localStorage;
- let current=null,revision=0;
- const apply=(session,external=false)=>{current=session;revision++;if(external)onChange(session);return session;};
- const restore=()=>apply(writeSession(storage,readSession(storage)));
+ let current=null,revision=0,timer;
+ const gateway=env.window.BOARD_ENDPOINT;
+ const belongs=saved=>!saved?.sessionToken||saved.authority===gateway;
+ const local=()=>{const saved=readSession(storage);return belongs(saved)?saved:null;};
+ const revoke=session=>session?.sessionToken?postJson(env,{action:'logout_session',sessionToken:session.sessionToken}):Promise.resolve();
+ const expire=()=>{
+  if(!current?.expiresAt)return;
+  if(Date.now()<current.expiresAt){schedule();return;}
+  const saved=readSession(storage);
+  if(!saved)clearSession(storage);
+  apply(belongs(saved)?saved:null,true);
+ };
+ const schedule=()=>{
+  env.window.clearTimeout?.(timer);
+  if(current?.expiresAt)timer=env.window.setTimeout?.(expire,Math.max(0,Math.min(2**31-1,current.expiresAt-Date.now())));
+ };
+ const apply=(session,external=false)=>{current=session;revision++;schedule();if(external)onChange(session);return session;};
+ const restore=()=>{
+  const saved=local();
+  // Do not overwrite a different deployment's bound session.
+  if(saved||!readSession(storage))writeSession(storage,saved);
+  return apply(saved);
+ };
  const login=async body=>{
   const started=revision;
   const data=await postJson(env,body);
-  if(started!==revision)return current;
-  const session=mergeSession(current??readSession(storage),data);
+  const incoming={...data,authority:gateway};
+  if(started!==revision){
+   if(data.sessionToken!==current?.sessionToken)void revoke(incoming).catch(()=>{});
+   return current;
+  }
+  const session=normalizeSession(incoming);
   if(!isLoggedIn(session)||!/^https?:\/\//.test(session.endpoint))throw Error('auth failed');
-  return apply(writeSession(storage,session));
+  const previous=current??local();
+  apply(writeSession(storage,session));
+  if(previous?.sessionToken!==session.sessionToken)void revoke(previous).catch(()=>{});
+  return session;
  };
  const manager={
   get session(){return current;},
   restore,
-  loginGoogle:credential=>login({action:'auth',credential}),
+  loginGoogle:credential=>login({action:'auth',credential,sessionVersion:1}),
   loginMagic:token=>login({action:'magic',token}),
   logout:()=>{
-   clearSession(storage);
+   const previous=current??local();
+   if(previous||!readSession(storage))clearSession(storage);
    try{(env.google??env.window.google)?.accounts?.id?.disableAutoSelect();}catch{}
-   return apply(null);
+   apply(null);
+   return revoke(previous);
   },
  };
  env.window.addEventListener?.('storage',event=>{
   if(event.key!==SESSION_KEY&&event.key!==LEGACY_CREDENTIAL_KEY&&event.key!==null)return;
-  const next=readSession(storage);
-  if(JSON.stringify(next)!==JSON.stringify(current))apply(next,true);
+  const next=local();
+  if(JSON.stringify(next)!==JSON.stringify(current)||!next)apply(next,true);
  });
+ env.document?.addEventListener?.('visibilitychange',()=>{if(!env.document.hidden)expire();});
  return manager;
 }
 // Common startup and login flow. Screens render their own authorized controls.
@@ -98,7 +126,11 @@ export function createScreenSession(env,{show,onFailure,onPending}){
    if(window.BOARD_ENDPOINT&&token)return authenticate({token});
    return show(saved,'restore');
   },
-  logout:()=>show(shared.logout(),'logout'),
+  logout:()=>{
+   const pending=shared.logout();
+   show(null,'logout');
+   return pending.catch(()=>{if(!shared.session)onFailure('logout');});
+  },
  };
 }
 // HTML is cached by the host for up to 10 minutes, so a just-deployed build
