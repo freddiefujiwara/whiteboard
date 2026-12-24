@@ -5,7 +5,7 @@ import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
 import {createScreenSession,isLoggedIn} from './session.mjs';
 import {boardDimensions} from './board-size.mjs';
-import {reconcileFallback} from './post-transport.mjs';
+import {request,reconcileFallback} from './post-transport.mjs';
 import {isHistoryId,historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
 
 export function createApp(env){
@@ -15,7 +15,7 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
-const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link');editLink.href=new URL(route.base+'post/',location.href).href;const prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
+const route=boardRoute(location);document.getElementById('display-link').href=new URL(route.base,location.href).href;document.getElementById('post-link').href=new URL(route.base+'post/',location.href).href;document.getElementById('magic-link').href=new URL(route.base+'magic/',location.href).href;const editLink=document.getElementById('edit-link'),deleteButton=document.getElementById('delete-board');editLink.href=new URL(route.base+'post/',location.href).href;const prevButton=document.getElementById('history-prev'),nextButton=document.getElementById('history-next');
 const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
 // A Pages 404 redirect serves the app at its base, then restore the clean URL.
 if(route.id&&new URLSearchParams(location.search).has('id')){
@@ -25,7 +25,7 @@ if(route.id&&new URLSearchParams(location.search).has('id')){
 let displayCursor=null,initialSnapshot=Promise.resolve();
 let archiveTimer=null,archiveSyncing=false,currentId=null,urlPushPending=false;
 let liveBoard=null,historyMode=Boolean(route.id),fallbackPreview=null,entriesCache=[],currentIndex=-1;
-let historyWrites=Promise.resolve(), navigation=Promise.resolve();
+let historyWrites=Promise.resolve(), navigation=Promise.resolve(), deleting=false;
 const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
 const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});scheduleArchive();};
 const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
@@ -46,7 +46,7 @@ function setBoardUrl(id,push){
 // Every figure gets its own /whiteboard/<sha256> URL in the address bar.
 // The hash (which may carry a magic link) is dropped so the URL is shareable.
 function setCurrentId(id){
- currentId=id;
+ currentId=id;deleteButton.disabled=deleting||!id;
  editLink.href=new URL(route.base+'post/'+(id??''),location.href).href;
 }
 function updateLink(board){
@@ -77,7 +77,12 @@ async function syncArchive(){
     fallbackPreview=null;rev='';poll();
    }),
   }).catch(()=>{});
-  await historyWrites;await syncHistoryRound(historyStore,historyRequest);await refreshArrows();
+  await historyWrites;await syncHistoryRound(historyStore,historyRequest,id=>enqueue(async()=>{
+   if(currentId===id&&liveBoard&&!sameBoard(currentBoard,liveBoard)){
+    await draw(liveBoard);setCurrentId(await historyId(liveBoard,env.crypto));setBoardUrl(currentId,false);
+    historyMode=false;status.textContent='接続中';
+   }
+  }));await refreshArrows();
  }
  catch{}finally{archiveSyncing=false;scheduleArchive(15000);}
 }
@@ -261,7 +266,7 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;editLink.hidden=false;prevButton.hidden=false;nextButton.hidden=false;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;editLink.hidden=false;deleteButton.hidden=false;prevButton.hidden=false;nextButton.hidden=false;
 }
 const shared=createScreenSession(env,{
  show(next,reason){
@@ -388,6 +393,42 @@ async function onPopState(){
  await refreshArrows();
 }
 window.addEventListener('popstate',()=>enqueue(onPopState));
+
+async function deleteCurrent(){
+ const id=currentId;
+ if(!id||!linked||!historyEnabled||deleting)return;
+ if(!window.confirm('表示中の図を共有履歴から削除しますか？ 最新の図なら一つ前の図を最新にします。'))return;
+ deleting=true;deleteButton.disabled=true;
+ status.textContent='削除中';
+ try{
+  await enqueue(async()=>{
+   await historyWrites;
+   const current=await request(fetch,AbortSignal,realtime.endpoint,{action:'read_view',token:realtime.viewToken});
+   const liveId=await historyId(current.board,env.crypto);
+   let replacement;
+   if(id===liveId){
+    // Reconcile tombstones first so the previous figure cannot be a deleted one.
+    await syncHistoryRound(historyStore,historyRequest);
+    for(const entry of await historyStore.list()){
+     if(await historyId(entry.board,env.crypto)!==id){replacement=entry.board;break;}
+    }
+    if(!replacement)throw Error('最後の図は削除できません');
+   }
+   const prepared=await request(fetch,AbortSignal,realtime.endpoint,{action:'prepare_history_delete',token:realtime.viewToken,id,expectedRev:current.rev,...(replacement?{board:replacement}:{})});
+   const result=await historyRequest('history_delete',{id});
+   if(!result.ok||result.deleted!==true)throw Error('共有履歴の削除に失敗しました');
+   for(const entry of await historyStore.list())if(await historyId(entry.board,env.crypto)===id)await historyStore.remove(entry.hash);
+   if(prepared.replaced){
+    liveBoard=replacement;rev=prepared.rev;
+    document.body.dataset.revision=rev;saveHistory(liveBoard,rev);
+   }else{liveBoard=current.board;rev=current.rev;}
+   historyMode=false;await draw(liveBoard);setCurrentId(await historyId(liveBoard,env.crypto));setBoardUrl(currentId,false);
+   await refreshArrows();status.textContent='削除しました';
+  });
+ }catch(e){status.textContent=e.message||'削除できませんでした';}
+ finally{deleting=false;deleteButton.disabled=!currentId;}
+}
+deleteButton.addEventListener('click',deleteCurrent);
 
 document.getElementById('logout').addEventListener('click',()=>shared.logout());
 
