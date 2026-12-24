@@ -1,6 +1,7 @@
 import {boardDimensions} from './board-size.mjs';
 import {validatePost,request,publish,insertHistory} from './post-transport.mjs';
 import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
+import {createGoogleLogin} from './screen-login.mjs';
 import {createHistoryStore} from './history.mjs';
 import {findLocalHistory,historyId,isHistoryId} from './history-sync.mjs';
 export function renderPreview(doc,holder,board){
@@ -66,13 +67,13 @@ export function createPostApp(env){
   onFailure:()=>{status.textContent='ログイン失敗';},
  });
  const authenticate=body=>shared.authenticate({credential:body.credential,token:body.token});
- const startLogin=()=>{
-  if(!gateway||!w.GOOGLE_CLIENT_ID){status.textContent='認証未設定';return;}
-  login.hidden=false;
-  if(!w.google?.accounts?.id){setTimeout(startLogin,300);return;}
-  w.google.accounts.id.initialize({client_id:w.GOOGLE_CLIENT_ID,callback:resp=>authenticate({action:'auth',credential:resp.credential})});
-  w.google.accounts.id.renderButton(login,{theme:'outline',size:'large'});
- };
+ const startLogin=createGoogleLogin({
+  getGoogle:()=>w.google,clientId:()=>w.GOOGLE_CLIENT_ID,button:()=>login,
+  callback:resp=>authenticate({action:'auth',credential:resp.credential}),setTimeout,
+  canStart:()=>gateway&&w.GOOGLE_CLIENT_ID,
+  onBlocked:()=>{status.textContent='認証未設定';},
+  onStart:()=>{login.hidden=false;},
+ });
  const validate=()=>{
   try{board=validatePost(input.value);renderPreview(d,preview,board);status.textContent=session?'プレビュー準備完了':'ログインしてください';}
   catch(e){board=null;preview.replaceChildren();status.textContent='JSONエラー：'+e.message;}

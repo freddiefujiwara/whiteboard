@@ -1,4 +1,5 @@
-import {createScreenSession,isLoggedIn} from './session.mjs';
+import {createScreenSession,isLoggedIn,isBuildVersion,fetchNewestBuild} from './session.mjs';
+import {createGoogleLogin} from './screen-login.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 
 // Sign-in state shared with the other screens and tabs.
@@ -21,14 +22,12 @@ export function installSession(app){
  });
  app.session=session;
  app.onCredential=resp=>session.authenticate(resp);
- function startLogin(){
-  ui.login.hidden=false;
-  app.setStatus('ログイン');
-  const init=()=>{env.google.accounts.id.initialize({client_id:io.window.GOOGLE_CLIENT_ID,callback:app.onCredential});
-   env.google.accounts.id.renderButton(io.document.getElementById('gbtn'),{theme:'outline',size:'large'});
-   env.google.accounts.id.prompt();};
-  if(env.google?.accounts?.id)init(); else io.setTimeout(startLogin,300);
- }
+ const startLogin=createGoogleLogin({
+  getGoogle:()=>env.google,clientId:()=>io.window.GOOGLE_CLIENT_ID,
+  button:()=>io.document.getElementById('gbtn'),callback:app.onCredential,
+  setTimeout:io.setTimeout,prompt:true,
+  onStart:()=>{ui.login.hidden=false;app.setStatus('ログイン');},
+ });
  app.startLogin=startLogin;
 }
 
@@ -53,18 +52,15 @@ export function installKeepAwake(app){
 export function installVersionCheck(app){
  const {io,ui}=app;const {document,location,performance}=io;
  const buildVersion=doc=>doc.querySelector('meta[name="whiteboard-build"]')?.content;
- const currentBuild=buildVersion(document), validBuild=value=>/^[a-f0-9]{20}$/.test(value??'');
+ const currentBuild=buildVersion(document), validBuild=isBuildVersion;
  const VERSION_INTERVAL_MS=60_000;
  let lastVersionCheck=-Infinity,checkingVersion=false;
  async function checkVersion(){
   if(!validBuild(currentBuild)||!ui.update.hidden||checkingVersion||document.hidden||performance.now()-lastVersionCheck<5_000)return;
   checkingVersion=true;lastVersionCheck=performance.now();
   try{
-   const url=new URL('.',location.href);
-   url.searchParams.set('wb_check',String(Date.now()));
-   const response=await io.fetch(url,{cache:'no-store',signal:io.AbortSignal.timeout(5000)});
-   if(!response.ok)return;
-   const newest=buildVersion(new io.DOMParser().parseFromString(await response.text(),'text/html'));
+   const newest=await fetchNewestBuild(io,text=>buildVersion(new io.DOMParser().parseFromString(text,'text/html')));
+   if(!newest)return;
    if(validBuild(newest)&&newest!==currentBuild)ui.update.hidden=false;
   }catch{}finally{checkingVersion=false;}
  }

@@ -1,4 +1,6 @@
 import {boardDimensions} from './board-size.mjs';
+import {canonicalBoard,canonicalObject} from './board.mjs';
+import {jsonPost} from './transport.mjs';
 export function validatePost(raw){
  if(typeof raw!=='string'||raw.length>200000)throw Error('JSONが大きすぎます');
  const s=JSON.parse(raw);
@@ -11,13 +13,13 @@ export function validatePost(raw){
   const {id,type,x,y,w,h,color='#214267',text='',src}=o;
   if([x,y,w,h].some(n=>typeof n!=='number'||!Number.isFinite(n)||n<0||n>1800)||w<=0||h<=0||!/^#[0-9a-f]{6}$/i.test(color)||typeof text!=='string'||text.length>200)throw Error('不正な位置・サイズ・色・テキスト');
   if(type==='image'&&(typeof src!=='string'||src.length>120000||!/^data:image\/(png|jpeg|webp);base64,[0-9A-Za-z+/]+=*$/.test(src)))throw Error('不正な画像');
-  return {id,type,x,y,w,h,color,text,...(type==='image'?{src}:{})};
+  return canonicalObject(o);
  });
- return {schema:1,demo:true,...(s.orientation===undefined?{}:{orientation:s.orientation}),objects};
+ return canonicalBoard(s,objects);
 }
 export class RejectedPost extends Error{}
 export async function request(fetch,AbortSignal,url,body,timeout=30000){
- const res=await fetch(url,{method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:AbortSignal.timeout(timeout),body:JSON.stringify(body)});
+ const res=await jsonPost(fetch,url,body,{signal:AbortSignal.timeout(timeout)});
  if(res.status>=400&&res.status<500)throw new RejectedPost('投稿先がリクエストを拒否しました');
  if(!res.ok)throw Error('通信に失敗しました');
  const data=await res.json();
@@ -28,24 +30,30 @@ export async function request(fetch,AbortSignal,url,body,timeout=30000){
  if(data?.ok!==true)throw Error('応答を確認できません');
  return data;
 }
-export async function publish({fetch,AbortSignal,gateway,session,board,postId,submittedAt,onFallback=()=>{}}){
- const common={token:session.viewToken,postId,submittedAt,board};
+// Realtime first; a definitive rejection never falls back, anything else
+// retries once through GAS and reports which route accepted the board.
+async function withGasFallback(primary,fallback,onFallback){
  try{
-  const r=await request(fetch,AbortSignal,session.endpoint,{action:'publish_view',...common});
+  const r=await primary();
   return {...r,route:'realtime'};
  }catch(e){if(e instanceof RejectedPost)throw e;}
  onFallback();
- const r=await request(fetch,AbortSignal,gateway,{action:'publish_fallback',...common});
+ const r=await fallback();
  return {...r,route:'gas'};
 }
+export async function publish({fetch,AbortSignal,gateway,session,board,postId,submittedAt,onFallback=()=>{}}){
+ const common={token:session.viewToken,postId,submittedAt,board};
+ return withGasFallback(
+  ()=>request(fetch,AbortSignal,session.endpoint,{action:'publish_view',...common}),
+  ()=>request(fetch,AbortSignal,gateway,{action:'publish_fallback',...common}),
+  onFallback);
+}
 export async function insertHistory({fetch,AbortSignal,gateway,session,board,onFallback=()=>{}}){
- try{
-  const r=await request(fetch,AbortSignal,session.endpoint,{action:'insert_history',token:session.viewToken,board});
-  return {...r,route:'realtime'};
- }catch(e){if(e instanceof RejectedPost)throw e;}
- onFallback();
- const r=await request(fetch,AbortSignal,gateway,{action:'insert_history',token:session.viewToken,board});
- return {...r,route:'gas'};
+ const body={action:'insert_history',token:session.viewToken,board};
+ return withGasFallback(
+  ()=>request(fetch,AbortSignal,session.endpoint,body),
+  ()=>request(fetch,AbortSignal,gateway,body),
+  onFallback);
 }
 export async function reconcileFallback({historyRequest,fetch,AbortSignal,session,onPending,onSettled}){
  const {ok,pending}=await historyRequest('fallback_get',{});

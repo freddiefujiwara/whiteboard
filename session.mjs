@@ -1,3 +1,4 @@
+import {jsonPost} from './transport.mjs';
 // Shared browser session for viewing, posting, and owner-only key management.
 export const SESSION_KEY='wb-session';
 export const LEGACY_CREDENTIAL_KEY='wb-magic-credential';
@@ -28,7 +29,7 @@ function writeSession(storage,session){
 export function clearSession(storage){writeSession(storage,null);}
 
 export async function postJson(env,body){
- const res=await env.fetch(env.window.BOARD_ENDPOINT,{...(body.action==='logout_session'?{keepalive:true}:{}),method:'POST',credentials:'omit',cache:'no-store',headers:{'Content-Type':'text/plain;charset=UTF-8'},signal:env.AbortSignal.timeout(30000),body:JSON.stringify(body)});
+ const res=await jsonPost(env.fetch,env.window.BOARD_ENDPOINT,body,{signal:env.AbortSignal.timeout(30000),keepalive:body.action==='logout_session'});
  const data=await res.json();
  if(!res.ok||data?.ok!==true)throw Object.assign(Error(data?.error||'auth failed'),{authRejected:data?.error==='forbidden'});
  return data;
@@ -136,20 +137,27 @@ export function createScreenSession(env,{show,onFailure,onPending}){
 // HTML is cached by the host for up to 10 minutes, so a just-deployed build
 // can lag behind on a phone. Poll the build marker without cache and reload
 // once when a newer build appears, instead of waiting for the cache.
+export const isBuildVersion=value=>/^[a-f0-9]{20}$/.test(value??'');
+// Fetch the deployed page without cache and read its build marker.
+// Returns null when the fetch fails or the marker is absent; `parse`
+// lets each screen read the marker the way it already did.
+export async function fetchNewestBuild(env,parse){
+ const url=new URL('.',env.location.href);
+ url.searchParams.set('wb_check',String(Date.now()));
+ const response=await env.fetch(url,{cache:'no-store',signal:env.AbortSignal.timeout(5000)});
+ if(!response.ok)return null;
+ return parse(await response.text());
+}
 export function watchBuildVersion(env,{intervalMs=60000}={}){
  const meta=env.document.querySelector('meta[name="whiteboard-build"]');
  const current=meta?.content;
- if(!/^[a-f0-9]{20}$/.test(current??''))return ()=>{};
+ if(!isBuildVersion(current))return ()=>{};
  let stopped=false,checking=false;
  const check=async()=>{
   if(stopped||checking||env.document.hidden)return;
   checking=true;
   try{
-   const url=new URL('.',env.location.href);
-   url.searchParams.set('wb_check',String(Date.now()));
-   const response=await env.fetch(url,{cache:'no-store',signal:env.AbortSignal.timeout(5000)});
-   if(!response.ok)return;
-   const newest=(await response.text()).match(/name="whiteboard-build" content="([a-f0-9]{20})"/)?.[1];
+   const newest=await fetchNewestBuild(env,text=>text.match(/name="whiteboard-build" content="([a-f0-9]{20})"/)?.[1]);
    if(newest&&newest!==current&&!stopped){stopped=true;env.location.reload();}
   }catch{}finally{checking=false;}
  };

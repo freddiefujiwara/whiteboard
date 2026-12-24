@@ -1,12 +1,9 @@
 import {makeEntry,HISTORY_LIMIT} from './history.mjs';
+import {canonicalBoard} from './board.mjs';
 export const isHistoryId=id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id);
 // Match the server's validated shape, including its default values/order.
 export function historyBoardJson(board){
- const {orientation}=board;
- return JSON.stringify({schema:1,demo:true,...(orientation===undefined?{}:{orientation}),objects:board.objects.map(o=>{
-  const {id,type,x,y,w,h,color='#214267',text='',src}=o;
-  return {id,type,x,y,w,h,color,text,...(type==='image'?{src}:{})};
- })});
+ return JSON.stringify(canonicalBoard(board));
 }
 export async function historyId(board,crypto=globalThis.crypto){
  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(historyBoardJson(board)));
