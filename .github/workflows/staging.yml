@@ -28,8 +28,8 @@ jobs:
       env:
         # Inspect first, then replace with 'delete' and the exact two verified
         # IDs in a separate explicitly approved commit on THIS branch only.
-        LEGACY_CIT_MAINTENANCE: inspect
-        LEGACY_CIT_IDS: ""
+        LEGACY_CIT_MAINTENANCE: delete
+        LEGACY_CIT_IDS: "cb75df0ecd8eba220d33bf0efe0e467ebc8b570154896b1478bd5e27597c488e ae3987be45073d2dc92f540483c55714dc94f6ae151482609229b6da17259cfb"
         WHITEBOARD_STAGING_MAGIC_TOKEN: ${{ secrets.WHITEBOARD_STAGING_MAGIC_TOKEN }}
         STAGING_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
         PROD_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
