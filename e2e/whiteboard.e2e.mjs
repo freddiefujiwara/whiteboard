@@ -515,6 +515,8 @@ try {
       await waitText(page,'投稿の図');
       assert.equal(await page.locator('#post-link').isVisible(),true);
       assert.match(await page.locator('#post-link').getAttribute('href'),/whiteboard\/post\/$/);
+      assert.equal(await page.locator('#magic-link').isVisible(),true);
+      assert.match(await page.locator('#magic-link').getAttribute('href'),/whiteboard\/magic\/$/);
       postFails=true;
       await p.locator('#json').fill(JSON.stringify(board(1001,'予備の図')));
       await p.locator('#post-button').click();
@@ -556,6 +558,9 @@ try {
       assert.equal(await p.locator('#copy-link').isDisabled(),true);
       await p.click('#issue');await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
       assert.match(adminToken,/^[a-f0-9]{64}$/);
+      await p.reload();await p.waitForSelector('#management:not([hidden])');
+      assert.equal(await p.locator('#status').textContent(),'管理者認証済み');
+      await p.click('#lock');assert.equal(await p.locator('#management').isHidden(),true);
       await p.reload();await p.waitForSelector('#dummy-login');
       assert.equal(await p.locator('#management').isHidden(),true);
     }finally{await context.close();}
