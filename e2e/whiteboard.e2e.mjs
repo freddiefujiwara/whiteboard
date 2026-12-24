@@ -9,6 +9,7 @@ import {createServer} from 'node:http';
 import {readFile, stat} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {chromium} from 'playwright';
+import {historyId} from '../history-sync.mjs';
 
 const text = (id, x, y, w, h, t, color = '#111111') =>
   ({id, type: 'text', x, y, w, h, color, text: t});
@@ -34,13 +35,14 @@ const state = {
   counts: {auth: 0, magic: 0, timing: 0, poll: 0},
   lastAuth: null, lastMagic: null,
 };
+const archives=new Map();
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (url.pathname === '/gas') {
+  if (url.pathname === '/gas' || url.pathname === '/realtime') {
     if (req.method === 'POST') {
       let body = '';
       req.on('data', c => body += c);
-      req.on('end', () => {
+      req.on('end', async () => {
         const j = JSON.parse(body || '{}');
         res.setHeader('content-type', 'application/json');
         if (j.action === 'auth') {
@@ -54,15 +56,22 @@ const server = createServer((req, res) => {
             ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token'}
             : {ok: false}));
         } else if (j.action === 'read_view') {
-          state.counts.poll++;
+          assert.equal(url.pathname,'/realtime');state.counts.poll++;
           if (j.token !== 'dummy-view-token') { res.end(JSON.stringify({ok: false})); return; }
           if (state.pollFails) { res.statusCode = 500; res.end('{}'); return; }
           res.end(JSON.stringify(state.noBoard
             ? {ok: true, rev: '0'}
             : {ok: true, rev: String(state.rev), board: state.board}));
+        } else if(j.action==='history_list'){
+          res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev}))}));
+        } else if(j.action==='history_put'){
+          const id=await historyId(j.board),old=archives.get(id);if(!old||Number(j.rev)<Number(old.rev))archives.set(id,{id,rev:j.rev,board:j.board});
+          res.end(JSON.stringify({ok:true,entry:{id,rev:archives.get(id).rev}}));
+        } else if(j.action==='history_get'){
+          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry}:{ok:false}));
         } else {
           if (j.action === 'render_timing') state.counts.timing++;
-          if (j.action === 'write_view') { res.end(JSON.stringify({ok: j.token === 'dummy-view-token', rev: '99'})); return; }
+          if (j.action === 'write_view') { assert.equal(url.pathname,'/realtime');res.end(JSON.stringify({ok: j.token === 'dummy-view-token', rev: '99'})); return; }
           res.end(JSON.stringify({ok: true}));
         }
       });
@@ -414,9 +423,8 @@ try {
     } finally {await page.setViewportSize(original);}
   });
 
-  await check('リロード時に古い配信で表示を戻さず、左右矢印で1版ずつ移動する', async () => {
-    // Reproduce the phone recording: latest SSE, old fallback after reload,
-    // then history navigation while an older board is echoed back.
+  await check('リロード後も通常配信の最新版を表示し、左右矢印で1版ずつ移動する', async () => {
+    // Direct realtime remains authoritative; stale GAS is never polled.
     const a=board(100,'履歴A'),b=board(101,'履歴B'),c=board(102,'履歴C');
     await emit(100,a);await waitText(page,'履歴A');
     await emit(101,b);await waitText(page,'履歴B');
@@ -426,7 +434,7 @@ try {
       try{const values=await new Promise((resolve,reject)=>{const q=db.transaction('boards','readonly').objectStore('boards').getAll();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});return values.some(e=>e.rev==='102');}
       finally{db.close();}
     });
-    state.rev=100;state.board=a;
+    state.rev=102;state.board=c;
     await page.reload();await waitText(page,'履歴C');
     await page.waitForSelector('#history-prev:not([hidden])');
     await page.click('#history-prev');await waitText(page,'履歴B');
@@ -435,6 +443,13 @@ try {
     await page.click('#history-next');await waitText(page,'履歴B');
     await page.click('#history-next');await waitText(page,'履歴C');
     await statusIs(page, '履歴表示中');
+  });
+
+  await check('個別URLを別ブラウザで開いてもライブ板に書き込まない',async()=>{
+    const b=board(200,'共有履歴URL'),id=await historyId(b);archives.set(id,{id,rev:'200',board:b});
+    const {context,page:p}=await newPage({width:390,height:844});
+    try{await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'共有履歴URL');assert.equal(await p.locator('#history-prev').isHidden(),true);assert.equal(await p.locator('#live-board').isVisible(),true);assert.equal(await p.evaluate(()=>window.__esList.length),0);assert.equal(await p.evaluate(()=>location.pathname),'/whiteboard/'+id);}
+    finally{await context.close();}
   });
 
   console.log(`\n${results.length} e2e checks passed`);

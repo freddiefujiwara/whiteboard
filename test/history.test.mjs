@@ -50,6 +50,8 @@ test('store add/list, dedupe, prune old',async()=>{
  assert.equal(list.length,20);
  assert.equal(list[0].title,'t24');
  assert.equal(idb.data.size,20);
+ const top=list[0];assert.equal(await store.merge({...top,rev:'500',remoteId:'a'.repeat(64)}),true);assert.equal((await store.list())[0].rev,'500');
+ assert.equal(await store.add(makeEntry(board('not retained'),1,1)),false);assert.equal(idb.data.size,20);
 });
 
 test('store errors reject',async()=>{

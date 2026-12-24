@@ -14,7 +14,7 @@ export function makeEntry(board,rev,time){
 }
 export function pruneEntries(entries,limit=HISTORY_LIMIT){
  const seen=new Set(),kept=[];
- for(const e of [...entries].sort((a,b)=>Number(b.rev)-Number(a.rev)||b.time-a.time)){
+ for(const e of [...entries].sort((a,b)=>Number(b.rev)-Number(a.rev)||(a.remoteId??a.hash).localeCompare(b.remoteId??b.hash)||b.time-a.time)){
   if(seen.has(e.hash))continue;
   seen.add(e.hash);kept.push(e);
   if(kept.length>=limit)break;
@@ -34,16 +34,18 @@ export function createHistoryStore(indexedDB){
   return dbPromise;
  };
  const store=async mode=>(await open()).transaction('boards',mode).objectStore('boards');
+ async function persist(entry,replace){
+  const s=await store('readwrite'),all=await req(s.getAll());
+  if(!replace&&all.some(e=>e.hash===entry.hash))return false;
+  const combined=[...all.filter(e=>e.hash!==entry.hash),entry];
+  const keep=new Set(pruneEntries(combined).map(e=>e.hash));
+  if(keep.has(entry.hash))await req(s.put(entry));
+  for(const e of all)if(!keep.has(e.hash))await req(s.delete(e.hash));
+  return keep.has(entry.hash);
+ }
  return {
   async list(){return pruneEntries(await req((await store('readonly')).getAll()));},
-  async add(entry){
-   const s=await store('readwrite');
-   const all=await req(s.getAll());
-   if(all.some(e=>e.hash===entry.hash))return false;
-   await req(s.put(entry));
-   const keep=new Set(pruneEntries([...all,entry]).map(e=>e.hash));
-   for(const e of all)if(!keep.has(e.hash))await req(s.delete(e.hash));
-   return true;
-  },
+  async add(entry){return persist(entry,false);},
+  async merge(entry){return persist(entry,true);},
  };
 }

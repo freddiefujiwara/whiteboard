@@ -1,0 +1,5 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>ホワイトボード</title><script>
+// GitHub Pages fallback, as in /blog: route to the app without exposing data.
+const match=location.pathname.match(/^\/whiteboard\/(staging\/)?([a-f0-9]{64})\/?$/);
+if(match){const dest=new URL('/whiteboard/'+(match[1]||''),location.origin);dest.search=location.search;dest.searchParams.set('id',match[2]);dest.hash=location.hash;location.replace(dest.href);}
+</script></head><body>図が見つかりません。</body></html>

@@ -4,6 +4,7 @@ import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
 import {boardDimensions} from './board-size.mjs';
+import {historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
 
 export function createApp(env){
 const {document,window,location,localStorage,fetch,EventSource,ResizeObserver,Image,history,performance,DOMParser,setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal}=env;
@@ -12,11 +13,62 @@ let {width:WIDTH,height:HEIGHT}=boardDimensions();
 const canvas=new env.StaticCanvas('board',{width:WIDTH,height:HEIGHT,backgroundColor:'#ffffff',renderOnAddRemove:false});
 let rev='', linked=false, last=0, inFlight=0, timer, errors=0, currentBoard=null;
 const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
+const route=boardRoute(location),copyButton=document.getElementById('copy-board-url'),liveButton=document.getElementById('live-board');
+const historyEnabled=Boolean(historyStore&&env.crypto?.subtle);
+// A Pages 404 redirect serves the app at its base, then restore the clean URL.
+if(route.id&&new URLSearchParams(location.search).has('id')){
+ const u=new URL(individualBoardUrl(location,route.id));u.search=location.search;u.searchParams.delete('id');u.hash=location.hash;
+ try{history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
+}
+let archiveTimer=null,archiveSyncing=false,remoteIds=new Set(),currentId=null;
 let pendingSync=null,syncTimer=null,syncingBoard=null,historyMode=false;
 let historyWrites=Promise.resolve(), navigation=Promise.resolve();
 const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
-const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});};
+const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});scheduleArchive();};
 const sameBoard=(a,b)=>a&&b&&hashBoard(a)===hashBoard(b);
+function refreshCopy(){copyButton.disabled=!currentId||!remoteIds.has(currentId);}
+function updateLink(board){
+ currentId=null;refreshCopy();
+ if(historyEnabled)historyId(board,env.crypto).then(id=>{if(currentBoard===board){currentId=id;refreshCopy();}}).catch(()=>{});
+}
+async function historyRequest(action,params){
+ const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action,token:realtime.viewToken,...params})});
+ if(!r.ok)throw Error('history unavailable');return r.json();
+}
+function scheduleArchive(ms=1000){
+ if(!historyEnabled||!linked||document.hidden||archiveTimer!==null||archiveSyncing)return;
+ archiveTimer=setTimeout(()=>{archiveTimer=null;return syncArchive();},ms);
+}
+async function syncArchive(){
+ if(!historyEnabled||!linked||document.hidden||archiveSyncing)return;
+ archiveSyncing=true;
+ try{await historyWrites;const remote=await syncHistoryRound(historyStore,historyRequest);remoteIds=new Set(remote.map(e=>e.id));refreshCopy();}
+ catch{}finally{archiveSyncing=false;scheduleArchive(15000);}
+}
+async function openSnapshot(){
+ status.textContent='履歴取得中';
+ try{
+  const local=historyStore?await findLocalHistory(historyStore,route.id):null;
+  if(local){if(local.remoteId)remoteIds.add(route.id);await draw(local.board);}
+  else{const r=await historyRequest('history_get',{id:route.id});if(!r.ok||r.entry?.id!==route.id||await historyId(r.entry.board)!==route.id)throw Error('not found');remoteIds.add(route.id);await draw(r.entry.board);saveHistory(r.entry.board,r.entry.rev);}
+  status.textContent='個別の図';
+ }catch{status.textContent='図を取得できません';}
+ scheduleArchive();
+}
+function startAuthed(){
+ if(route.id){openSnapshot();return;}
+ if(historyStore)enqueue(async()=>{
+  const entries=await historyStore.list().catch(()=>[]);
+  if(!currentBoard&&entries.length){await draw(entries[0].board);status.textContent='接続待ち';}
+ }).catch(()=>{});
+ connectSse();poll();scheduleArchive();
+}
+copyButton.addEventListener('click',async()=>{
+ if(!currentId||!remoteIds.has(currentId))return;
+ try{await env.navigator.clipboard.writeText(individualBoardUrl(location,currentId));status.textContent='URLをコピーしました';}
+ catch{status.textContent='URLコピー失敗';}
+});
+liveButton.addEventListener('click',()=>location.replace(new URL(route.base,location.href).href));
 let old=new Map(), view={r:1,ox:0,oy:0}, textEls=[];
 const imageElements=new Map();
 const IMAGE_DATA_URI=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
@@ -94,16 +146,12 @@ async function draw(scene){
  });
  textLayer.replaceChildren(...textEls.map(t=>t.el));
  if(changed)fit();else{canvas.renderAll();layoutTextLayer();}
+ updateLink(scene);
 }
-// On a reload, a lagging fallback response must not replace a newer board
-// already received by this browser. Do not read history until authenticated.
+// Only the realtime server publishes live revisions. A local cached history
+// can be drawn immediately at startup but must not override a live response.
 function acceptBoard(j){return enqueue(async()=>{
  if(!j.board||!(Number(j.rev)>Number(rev||0)))return false;
- let cached=false;
- if(!rev&&historyStore){
-  const entries=await historyStore.list().catch(()=>[]);
-  if(entries.length&&Number(entries[0].rev)>Number(j.rev)){j={board:entries[0].board,rev:entries[0].rev};cached=true;}
- }
  // A write_view is echoed back over both transports. Treat the echo as an
  // acknowledgement, not a newly visited board or a reason to reset navigation.
  if(sameBoard(j.board,pendingSync)||sameBoard(j.board,syncingBoard)){
@@ -111,13 +159,13 @@ function acceptBoard(j){return enqueue(async()=>{
  }
  await draw(j.board);
  rev=j.rev;last=Date.now();historyMode=false;pendingSync=null;saveHistory(j.board,rev);
- document.body.dataset.revision=rev;return !cached;
+ document.body.dataset.revision=rev;return true;
 });}
 function delay(){return errors>2?2000:500;}
 async function poll(){
- if(document.hidden||!linked||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
+ if(document.hidden||!linked||route.id||inFlight>=6)return;inFlight++;clearTimeout(timer);timer=setTimeout(poll,delay());const start=performance.now();
  try{
-  const u=new URL(window.BOARD_ENDPOINT,location.href);if(!['https:','http:'].includes(u.protocol))throw Error();
+  const u=new URL(realtime.endpoint);if(!['https:','http:'].includes(u.protocol))throw Error();
   const requested=performance.now();
   const res=await fetch(u,{method:'POST',cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(7000),
    headers:{'Content-Type':'text/plain;charset=UTF-8'},
@@ -141,7 +189,7 @@ async function poll(){
 
 let realtime=null, sseHealthy=false;
 function showAuthed(){
- document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('history-prev').hidden=false;document.getElementById('history-next').hidden=false;
+ document.getElementById('logout').hidden=false;document.getElementById('pptx-save').hidden=false;document.getElementById('history-prev').hidden=Boolean(route.id);document.getElementById('history-next').hidden=Boolean(route.id);copyButton.hidden=!historyEnabled;liveButton.hidden=!route.id;
 }
 async function onCredential(resp){
  status.textContent='確認中';
@@ -151,7 +199,7 @@ async function onCredential(resp){
   if(!j.ok)throw Error();
   document.getElementById('login').hidden=true;showAuthed();
   realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{} linked=true; last=Date.now();
-  connectSse(); poll();
+  startAuthed();
  }catch{status.textContent='ログイン失敗';}
 }
 function connectSse(){
@@ -189,15 +237,15 @@ kaBtn.addEventListener('click',()=>{
  try{localStorage.setItem('wb-keep-awake',keepAwake.enabled?'1':'0');}catch{}
  renderKa();
 });
-document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();}});
+document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden){last=Date.now();poll();scheduleArchive();}});
 let saved=null;try{saved=JSON.parse(localStorage.getItem('wb-session')||'null');}catch{}
 const magicToken=new URLSearchParams(location.hash.slice(1)).get('magic');
 if(magicToken&&window.BOARD_ENDPOINT){
  status.textContent='確認中';
  fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'magic',token:magicToken})})
-  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();showAuthed();connectSse();poll();})
+  .then(r=>r.json()).then(j=>{if(!j.ok)throw Error();realtime=j;try{localStorage.setItem('wb-session',JSON.stringify(j));}catch{}linked=true;last=Date.now();showAuthed();startAuthed();})
   .catch(()=>startLogin());
-}else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();showAuthed();connectSse();poll();}
+}else if(saved?.endpoint&&saved?.viewToken){realtime=saved;linked=true;last=Date.now();showAuthed();startAuthed();}
 else if(window.BOARD_ENDPOINT&&window.GOOGLE_CLIENT_ID)startLogin();else status.textContent='未設定';
 
 const update=document.getElementById('update-board');
@@ -235,7 +283,7 @@ async function syncPending(){
  const board=syncingBoard=pendingSync;
  let retry=false;
  try{
-  const r=await fetch(window.BOARD_ENDPOINT,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},
+  const r=await fetch(realtime.endpoint,{method:'POST',credentials:'omit',headers:{'Content-Type':'text/plain;charset=UTF-8'},
    body:JSON.stringify({action:'write_view',token:realtime.viewToken,board})});
   const j=await r.json();if(!j.ok)throw Error();
   await enqueue(()=>{
@@ -272,7 +320,7 @@ document.getElementById('pptx-save').addEventListener('click',async()=>{
  try{await env.saveBoardAsPptx(currentBoard,env.PptxGenJS);status.textContent='保存しました';}
  catch{status.textContent='保存失敗';}
 });
-return {fit,draw,poll,navigateHistory,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,get keepAwake(){return keepAwake;},
+return {fit,draw,poll,navigateHistory,onCredential,connectSse,startLogin,checkVersion,reportTiming,element,layoutTextLayer,syncArchive,openSnapshot,get keepAwake(){return keepAwake;},
  getState:()=>({rev,linked,errors,currentBoard,last,inFlight})};
 }
 
@@ -281,7 +329,7 @@ if(typeof document!=='undefined'&&document.getElementById('stage')){
  createApp({document,window,location,localStorage,fetch:window.fetch.bind(window),EventSource,ResizeObserver,Image,history,performance,DOMParser,
   setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window),
   setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),
-  AbortSignal,navigator:window.navigator,indexedDB:window.indexedDB,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
+  AbortSignal,navigator:window.navigator,indexedDB:window.indexedDB,crypto:window.crypto,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
   get google(){return window.google;}});
 }
 /* c8 ignore stop */

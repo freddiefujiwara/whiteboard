@@ -19,4 +19,5 @@ await Promise.all([
   writeFile(out+'/app.js',bundle.contents),
   writeFile(out+'/config.js',config),
   writeFile(out+'/index.html',html.replaceAll('__WHITEBOARD_BUILD__',version)),
+  writeFile(out+'/404.html',await readFile('404.html','utf8')),
 ]);
