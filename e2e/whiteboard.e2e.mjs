@@ -832,6 +832,7 @@ try {
     try{
       await p.goto(base+'#magic=dummy-magic-token');
       await p.waitForFunction(()=>document.querySelector('#history-next')&&!document.querySelector('#history-next').hidden);
+      await p.waitForFunction(()=>document.querySelector('.wb-text')?.textContent);
       const liveTitle=await firstText(p);
       for(const title of ['差し込み1','差し込み2']){
         const r=await fetch(base+'realtime',{method:'POST',body:JSON.stringify({action:'insert_history',token:'dummy-view-token',board:board(Date.now(),title)})});
