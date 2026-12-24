@@ -4,6 +4,7 @@ import {saveBoardAsPptx} from './pptx.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 import {createHistoryStore,makeEntry,hashBoard} from './history.mjs';
 import {boardDimensions} from './board-size.mjs';
+import {reconcileFallback} from './post-transport.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,boardRoute,individualBoardUrl} from './history-sync.mjs';
 
 export function createApp(env){
@@ -21,7 +22,7 @@ if(route.id&&new URLSearchParams(location.search).has('id')){
  try{history.replaceState(history.state,'',u.pathname+u.search+u.hash);}catch{}
 }
 let archiveTimer=null,archiveSyncing=false,remoteIds=new Set(),currentId=null;
-let liveBoard=null,historyMode=false;
+let liveBoard=null,historyMode=false,fallbackPreview=null;
 let historyWrites=Promise.resolve(), navigation=Promise.resolve();
 const enqueue=step=>{const task=navigation.then(step);navigation=task.catch(()=>{});return task;};
 const saveHistory=(board,revision)=>{if(historyStore)historyWrites=historyWrites.then(()=>historyStore.add(makeEntry(board,revision,Date.now()))).catch(()=>{});scheduleArchive();};
@@ -42,7 +43,21 @@ function scheduleArchive(ms=1000){
 async function syncArchive(){
  if(!historyEnabled||!linked||document.hidden||archiveSyncing)return;
  archiveSyncing=true;
- try{await historyWrites;const remote=await syncHistoryRound(historyStore,historyRequest);remoteIds=new Set(remote.map(e=>e.id));refreshCopy();}
+ try{
+  if(!route.id)await reconcileFallback({historyRequest,fetch,AbortSignal,session:realtime,
+   onPending:pending=>enqueue(async()=>{
+    if(Number(pending.submittedAt)<=Number(rev)||fallbackPreview===pending.postId)return;
+    fallbackPreview=pending.postId;liveBoard=pending.board;
+    if(!historyMode)await draw(pending.board);
+    status.textContent=historyMode?'履歴表示中':'GAS予備表示中';
+   }),
+   onSettled:()=>enqueue(async()=>{
+    if(!fallbackPreview)return;
+    fallbackPreview=null;rev='';poll();
+   }),
+  }).catch(()=>{});
+  await historyWrites;const remote=await syncHistoryRound(historyStore,historyRequest);remoteIds=new Set(remote.map(e=>e.id));refreshCopy();
+ }
  catch{}finally{archiveSyncing=false;scheduleArchive(15000);}
 }
 async function openSnapshot(){
@@ -155,7 +170,7 @@ function acceptBoard(j){return enqueue(async()=>{
  // Live revisions are tracked and archived even while a local snapshot is displayed.
  // History navigation never republishes a board or manufactures a revision.
  if(!historyMode)await draw(j.board);
- liveBoard=j.board;rev=j.rev;last=Date.now();saveHistory(j.board,rev);
+ fallbackPreview=null;liveBoard=j.board;rev=j.rev;last=Date.now();saveHistory(j.board,rev);
  document.body.dataset.revision=rev;return !historyMode;
 });}
 function delay(){return errors>2?2000:500;}
@@ -180,7 +195,7 @@ async function poll(){
    reportTiming(rev,requested,received,drawn);
   }
   errors=0;status.textContent=historyMode?'履歴表示中':rev?'接続中':'取得中';
- }catch{errors++;if(!sseHealthy)status.textContent='再接続中';}
+ }catch{errors++;if(!sseHealthy)status.textContent=fallbackPreview?'GAS予備表示中':'再接続中';}
  finally{inFlight--;}
 }
 

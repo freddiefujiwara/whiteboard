@@ -27,6 +27,9 @@ const {outputFiles: [bundle]} = await build({
   format: 'iife', target: 'es2022', write: false,
 });
 const htmlTemplate = await readFile('index.html', 'utf8');
+const {outputFiles:[postBundle]}=await build({entryPoints:['post.mjs'],bundle:true,platform:'browser',format:'iife',target:'es2022',write:false});
+const postHtml=await readFile('post.html','utf8');
+let pendingPost=null,postFails=false;const postRequests=[];
 
 const state = {
   rev: 1, board: board(1, 'ダミーの図1'),
@@ -62,6 +65,16 @@ const server = createServer((req, res) => {
           res.end(JSON.stringify(state.noBoard
             ? {ok: true, rev: '0'}
             : {ok: true, rev: String(state.rev), board: state.board}));
+        } else if(j.action==='publish_view'){
+          postRequests.push(j);
+          if(postFails){res.statusCode=503;res.end('{}');return;}
+          state.rev=Date.now();state.board=j.board;res.end(JSON.stringify({ok:true,rev:String(state.rev)}));
+        } else if(j.action==='publish_fallback'){
+          postRequests.push(j);pendingPost=j;res.end(JSON.stringify({ok:true,queued:true}));
+        } else if(j.action==='fallback_get'){
+          res.end(JSON.stringify({ok:true,pending:pendingPost}));
+        } else if(j.action==='fallback_ack'){
+          if(pendingPost?.postId===j.postId)pendingPost=null;res.end(JSON.stringify({ok:true,cleared:true}));
         } else if(j.action==='history_list'){
           res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev})=>({id,rev}))}));
         } else if(j.action==='history_put'){
@@ -81,6 +94,8 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify({ok: false, error: 'login required'}));
     return;
   }
+  if(url.pathname==='/post/app.js'){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
+  if(url.pathname==='/post/'){res.setHeader('content-type','text/html');res.end(postHtml);return;}
   if (url.pathname === '/config.js') {
     res.setHeader('content-type', 'text/javascript');
     res.end(`window.BOARD_ENDPOINT='http://127.0.0.1:${server.address().port}/gas';window.GOOGLE_CLIENT_ID='dummy-client-id';`);
@@ -469,6 +484,25 @@ try {
     finally{await context.close();}
   });
 
+  await check('投稿画面: magic認証、JSONプレビュー、通常配信、GASフォールバック',async()=>{
+    const {context,p}=await (async()=>{const {context,page:p}=await newPage({width:390,height:844});return {context,p};})();
+    try{
+      await p.goto(base+'post/#magic=dummy-magic-token');
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      await p.locator('#json').fill('bad');assert.equal(await p.locator('#post-button').isDisabled(),true);
+      await p.locator('#json').fill(JSON.stringify(board(1000,'投稿の図')));
+      await p.waitForSelector('#preview svg');await p.locator('#post-button').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('通常配信で投稿を受理'));
+      await waitText(page,'投稿の図');
+      postFails=true;
+      await p.locator('#json').fill(JSON.stringify(board(1001,'予備の図')));
+      await p.locator('#post-button').click();
+      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('GASに保存'));
+      assert.equal(postRequests.at(-1).postId,postRequests.at(-2).postId);assert.ok(pendingPost);
+      postFails=false;
+      await waitText(page,'予備の図');
+    }finally{postFails=false;await context.close();}
+  });
   console.log(`\n${results.length} e2e checks passed`);
 } finally {
   await browser.close();

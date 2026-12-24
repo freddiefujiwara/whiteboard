@@ -666,3 +666,25 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
   assert.deepEqual(actions,mode==='local'?[]:['history_get']);
  }
 });
+test('queued fallback previews only a newer post, preserves history, and restores live after replay',async()=>{
+ const {makeEntry}=await import('../history.mjs');const a=tb(1,'older'),b=tb(2,'live'),c=tb(3,'queued'),d=tb(4,'new queue');
+ const {idb}=testHistoryDB([makeEntry(a,1,1)]);let pending={postId:'a',submittedAt:1,board:c},fail=false,readFail=false,acks=0;
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
+  let value;
+  if(j.action==='read_view'){if(readFail)throw Error();value={ok:true,rev:'2',board:b};}
+  else if(j.action==='fallback_get')value={ok:true,pending};
+  else if(j.action==='publish_view'){if(fail)throw Error();value={ok:true,rev:'2',superseded:true};}
+  else if(j.action==='fallback_ack'){acks++;value={ok:true};}
+  else if(j.action==='history_list')value={ok:true,entries:[]};
+  else value={ok:true};
+  return {ok:true,status:200,json:async()=>value};
+ };
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live');await app.syncArchive();assert.equal(acks,1);
+ fail=true;await app.syncArchive();assert.equal(texts(env)[0],'live');
+ pending={postId:'b',submittedAt:3,board:c};await app.syncArchive();assert.equal(texts(env)[0],'queued');assert.equal(env.els.status.textContent,'GAS予備表示中');
+ await app.syncArchive();readFail=true;await app.poll();assert.equal(env.els.status.textContent,'GAS予備表示中');
+ await app.navigateHistory(1);pending={postId:'c',submittedAt:4,board:d};await app.syncArchive();assert.equal(env.els.status.textContent,'履歴表示中');
+ await app.navigateHistory(-1);assert.equal(texts(env)[0],'new queue');
+ fail=false;readFail=false;await app.syncArchive();await waitUntil(()=>texts(env)[0]==='live');
+});
