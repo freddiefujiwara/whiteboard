@@ -1,5 +1,5 @@
 import {makeEntry} from './history.mjs';
-import {historyId,syncHistoryRound,findLocalHistory} from './history-sync.mjs';
+import {historyId,syncHistoryRound,findLocalHistory,checkedSnapshot,snapshotRecord,editedEntryId} from './history-sync.mjs';
 import {historyTimeline,sameBoard,showHistoryArrows,STATUS} from './viewer-history.mjs';
 import {reconcileFallback} from './post-transport.mjs';
 import {jsonPost} from './transport.mjs';
@@ -22,8 +22,14 @@ export function installLocalHistory(app){
  };
  app.refreshArrows=async()=>{
   const stored=store?await store.list().catch(()=>[]):[];
-  const {entries,index}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev);
+  const {entries,index}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId);
   view.entries=entries;view.index=index;
+  view.liveArchiveCollision=null;
+  if(view.liveBoard&&stored.some(e=>e.contentId)){
+   const board=view.liveBoard,id=await historyId(board).catch(()=>null);
+   if(view.liveBoard===board&&stored.some(e=>e.contentId&&e.remoteId===id))view.liveArchiveCollision=id;
+  }
+  if(view.liveArchiveCollision&&!view.historyMode&&!view.currentArchiveId&&!view.urlPushPending&&sameBoard(view.currentBoard,view.liveBoard))app.pointAtLive();
   showHistoryArrows(ui.prev,ui.next,entries,index);
  };
 }
@@ -55,24 +61,35 @@ export function installArchive(app){
  });
  // A figure deleted elsewhere while on screen gives way to the live board.
  const onDeleted=id=>app.enqueue(async()=>{
-  if(view.currentId===id&&view.liveBoard&&!sameBoard(view.currentBoard,view.liveBoard)){
+  if(view.currentId===id&&view.liveBoard&&(view.currentArchiveId||!sameBoard(view.currentBoard,view.liveBoard))){
    await app.showLive();
    view.historyMode=false;app.setStatus(STATUS.live);
   }
+ });
+ const onUpdated=entry=>app.enqueue(async()=>{
+  if(view.historyMode&&view.currentId===entry.remoteId)await app.draw(entry.board,entry.remoteId);
  });
  app.syncArchive=async()=>{
   if(!app.historyEnabled||!view.linked||io.document.hidden||syncing)return;
   syncing=true;
   try{
    if(!address.route.id||!view.historyMode)await reconcile().catch(()=>{});
-   await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted);await app.refreshArrows();
+   await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated);await app.refreshArrows();
   }
   catch{}finally{syncing=false;app.scheduleArchive(15000);}
  };
  app.fetchSnapshot=async id=>{
   const r=await app.historyRequest('history_get',{id});
-  if(!r.ok||r.entry?.id!==id||await historyId(r.entry.board)!==id)throw Error('not found');
-  await app.draw(r.entry.board);app.saveHistory(r.entry.board,r.entry.rev);await app.historySaved();
+  if(!r.ok)throw Error('not found');
+  const entry=await checkedSnapshot(r.entry,id);
+  const local=app.historyStore?await findLocalHistory(app.historyStore,id):null;
+  const record=snapshotRecord(entry,Date.now());
+  if(app.historyStore){
+   const kept=await app.historyStore.merge(record).catch(()=>false);
+   if(kept&&local&&local.hash!==record.hash)await app.historyStore.remove(local.hash).catch(()=>{});
+  }
+  await app.draw(entry.board,editedEntryId(record));
+  return entry;
  };
 }
 
@@ -95,12 +112,16 @@ export function installStartup(app){
   app.setStatus(STATUS.snapshotLoading);
   try{
    const local=app.historyStore?await findLocalHistory(app.historyStore,route.id):null;
-   if(local)await app.draw(local.board);else await app.fetchSnapshot(route.id);
+   if(local){
+    await app.draw(local.board,editedEntryId(local));
+    // Verify cached individual links with GAS without delaying the first frame.
+    await app.fetchSnapshot(route.id).catch(()=>{});
+   }else await app.fetchSnapshot(route.id);
    app.setStatus(STATUS.snapshot);
   }catch{app.setStatus(await drawLiveIfMatches()?STATUS.snapshot:STATUS.unavailable);}
   // A live read can finish before an individual URL's asynchronous snapshot.
   // If they match, the viewer is at the rightmost (live) position either way.
-  if(sameBoard(view.currentBoard,view.liveBoard))view.historyMode=false;
+  if(!view.currentArchiveId&&sameBoard(view.currentBoard,view.liveBoard))view.historyMode=false;
   await app.refreshArrows();app.scheduleArchive();
  };
  app.startAuthed=()=>{
@@ -109,7 +130,7 @@ export function installStartup(app){
   if(route.id){app.initialSnapshot=app.openSnapshot();app.connectSse();app.poll();app.scheduleArchive();return;}
   if(app.historyStore)app.enqueue(async()=>{
    const entries=await app.historyStore.list().catch(()=>[]);
-   if(!view.currentBoard&&entries.length){await app.draw(entries[0].board);app.setStatus(STATUS.waiting);}
+   if(!view.currentBoard&&entries.length){await app.draw(entries[0].board,editedEntryId(entries[0]));app.setStatus(STATUS.waiting);}
   }).catch(()=>{});
   app.connectSse();app.poll();app.scheduleArchive();
  };

@@ -26,7 +26,7 @@ function createViewState(route){
   // Transient display commands (show_history) and a queued GAS fallback post.
   displayCursor:null,fallbackPreview:null,
   // The figure on screen. historyMode is true while it is not the live board.
-  currentBoard:null,currentId:null,historyMode:Boolean(route.id),
+  currentBoard:null,currentId:null,currentArchiveId:null,historyMode:Boolean(route.id),
   // The local timeline behind the ◀ ▶ arrows.
   entries:[],index:-1,
   // Realtime connection: polls after the most recently accepted revision.

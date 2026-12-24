@@ -15,14 +15,14 @@ export const STATUS={
 export const viewStatus=historyMode=>historyMode?STATUS.history:STATUS.live;
 export const connectionStatus=(historyMode,rev)=>historyMode?STATUS.history:rev?STATUS.live:STATUS.loading;
 
-export function historyTimeline(stored,liveBoard,currentBoard,rev){
- const rest=stored.filter(entry=>!sameBoard(entry.board,liveBoard));
+export function historyTimeline(stored,liveBoard,currentBoard,rev,currentArchiveId){
+ const rest=stored.filter(entry=>entry.contentId||!sameBoard(entry.board,liveBoard));
  // Inserts newer than the live revision go in front of it. The viewer walks
  // them from oldest to newest using the next arrow, without changing live.
  const future=liveBoard?rest.filter(entry=>entry.inserted&&Number(entry.rev)>Number(rev)).sort((a,b)=>Number(b.rev)-Number(a.rev)):[];
  const older=rest.filter(entry=>!future.includes(entry));
  const entries=liveBoard?[...future,{board:liveBoard},...older]:stored;
- return {entries,index:entries.findIndex(entry=>sameBoard(entry.board,currentBoard))};
+ return {entries,index:entries.findIndex(entry=>currentArchiveId?entry.remoteId===currentArchiveId:!entry.contentId&&sameBoard(entry.board,currentBoard))};
 }
 
 export function showHistoryArrows(prev,next,entries,index){
@@ -51,7 +51,9 @@ export function createViewerAddress(location,history){
   }
  }
  const sharePath=id=>{
-  const url=individual(id);url.searchParams.delete('v');
+  const url=id?individual(id):page();
+  if(!id)url.search=location.search;
+  url.searchParams.delete('id');url.searchParams.delete('v');
   return url.pathname+url.search;
  };
  function showBoard(id,push){

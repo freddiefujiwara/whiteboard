@@ -686,7 +686,7 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
   await new Promise(r=>setTimeout(r,30));
   assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['live-board'],undefined);assert.ok(env.es);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
   if(fail)assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
-  assert.deepEqual([...actions].sort(),mode==='local'?['read_view']:fail?['history_get','read_view','read_view']:['history_get','read_view']);
+  assert.deepEqual(actions.filter(a=>a!=='render_timing').sort(),fail?['history_get','read_view','read_view']:['history_get','read_view']);
   assert.ok(!actions.includes('write_view'));
  }
 });
@@ -942,7 +942,7 @@ test('delete button cancels safely, deletes older figure and restores previous l
   const j=JSON.parse(o.body);actions.push(j);
   let res;
   if(j.action==='read_view')res={ok:true,rev,board:live};
-  else if(j.action==='history_list')res={ok:true,entries:[...remote.values()].map(({id,rev})=>({id,rev})),deletedIds:j.knownIds.filter(x=>removed.has(x))};
+  else if(j.action==='history_list')res={ok:true,entries:[...remote.values()].map(({id,rev})=>({id,rev})),deletedIds:(j.knownIds??[]).filter(x=>removed.has(x))};
   else if(j.action==='history_put'){const id=await historyId(j.board);remote.set(id,{id,rev:j.rev,board:j.board});res={ok:true,entry:{id,rev:j.rev}};}
   else if(j.action==='prepare_history_delete'){
    if(reject==='empty')throw Error();
@@ -1013,4 +1013,58 @@ test('insert via poll, invalid insert ignored, old inserted entry stays older si
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'poll insert');
  await app.navigateHistory(1);assert.equal(texts(env)[0],'live5');
  await app.navigateHistory(1);assert.equal(texts(env)[0],'old inserted');
+});
+
+
+test('an edited archive sharing the live board original ID keeps its identity and never changes live',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const live=tb(10,'still live'),edited=tb(10,'archive edit'),later=tb(10,'another archive edit');
+ const id=await historyId(live),firstContent=await historyId(edited),laterContent=await historyId(later);
+ let archive={id,rev:'10',contentId:firstContent,board:edited},listFail=false;
+ const {idb}=testHistoryDB([makeEntry(live,10,1)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.window.confirm=()=>true;const sent=[];
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);sent.push(j.action);
+  let response={ok:false};
+  if(j.action==='read_view')response={ok:true,rev:'10',board:live};
+  if(j.action==='history_list')response=listFail?{ok:false}:{ok:true,entries:archive?[archive]:[]};
+  if(j.action==='history_get'&&archive)response={ok:true,entry:archive};
+  if(j.action==='history_delete'){assert.equal(j.id,id);archive=null;response={ok:true,deleted:true};}
+  return {ok:true,json:async()=>response};
+ };
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='still live');
+ await app.syncArchive();await waitUntil(()=>env.historyUrl==='/whiteboard/');
+ assert.equal(texts(env)[0],'still live');
+ listFail=true;await env.els['delete-board'].listeners.click();assert.match(env.els.status.textContent,/共有履歴を確認できません/);listFail=false;
+ await env.els['delete-board'].listeners.click();assert.match(env.els.status.textContent,/履歴を開いてから/);
+ await app.navigateHistory(1);await waitUntil(()=>texts(env)[0]==='archive edit');
+ assert.equal(env.historyUrl,'/whiteboard/'+id);
+ archive={id,rev:'10',contentId:laterContent,board:later};await app.syncArchive();await waitUntil(()=>texts(env)[0]==='another archive edit');
+ await env.es.onmessage({data:JSON.stringify({rev:'11',board:later})});assert.equal(env.els.status.textContent,'履歴表示中');
+ await env.es.onmessage({data:JSON.stringify({action:'show_history',id,cursor:1})});await waitUntil(()=>env.els.status.textContent==='履歴表示中');
+ env.location.pathname='/whiteboard/';await env.window.listeners.popstate();assert.equal(texts(env)[0],'another archive edit');
+ env.location.pathname='/whiteboard/'+id;await env.window.listeners.popstate();assert.equal(env.els.status.textContent,'履歴表示中');
+ await env.els['delete-board'].listeners.click();assert.equal(texts(env)[0],'still live');
+ assert.ok(!sent.includes('prepare_history_delete'));assert.ok(!sent.includes('write_view'));assert.ok(!sent.includes('publish_view'));
+});
+
+
+test('cached original is replaced on direct reopen and current live is a display-command fallback',async()=>{
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const before=tb(1,'before'),after=tb(2,'after'),live=tb(3,'live');
+ const id=await historyId(before),contentId=await historyId(after),liveId=await historyId(live);
+ const {idb,data}=testHistoryDB([makeEntry(before,1,1)]);
+ const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?id='+id,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);
+  const result=j.action==='read_view'?{ok:true,rev:'3',board:live}:j.action==='history_get'&&j.id===id?{ok:true,entry:{id,rev:'1',contentId,board:after}}:{ok:false};
+  return {ok:true,json:async()=>result};
+ };
+ const app=createApp(env);await waitUntil(()=>texts(env)[0]==='after');
+ assert.equal(data.size,2);assert.ok(data.has(id));assert.ok(!data.has(makeEntry(before,1,1).hash));
+ // Force a local miss while the live snapshot is still held by the viewer.
+ data.delete(makeEntry(live,3,1).hash);
+ await env.es.onmessage({data:JSON.stringify({action:'show_history',id:liveId,cursor:1})});
+ assert.equal(app.getState().rev,'3');assert.equal(texts(env)[0],'live');
 });

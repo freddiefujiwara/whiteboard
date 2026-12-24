@@ -1,5 +1,5 @@
 import {jsonPost} from './transport.mjs';
-import {isHistoryId,historyId,findLocalHistory} from './history-sync.mjs';
+import {isHistoryId,historyId,findLocalHistory,editedEntryId} from './history-sync.mjs';
 import {sameBoard,detachedFrom,STATUS,connectionStatus} from './viewer-history.mjs';
 
 // The realtime server's read_view request, shared by polling and individual URLs.
@@ -46,7 +46,7 @@ export function installLiveFeed(app){
   if(!view.historyMode)await app.draw(j.board);
   view.fallbackPreview=null;view.liveBoard=j.board;view.rev=j.rev;view.last=Date.now();app.saveHistory(j.board,view.rev);
   document.body.dataset.revision=view.rev;app.refreshArrows();
-  if(view.historyMode&&sameBoard(j.board,view.currentBoard))view.historyMode=false;
+  if(view.historyMode&&!view.currentArchiveId&&sameBoard(j.board,view.currentBoard))view.historyMode=false;
   return !view.historyMode;
  });
  // Display commands are transient and separate from live board revisions.
@@ -58,11 +58,14 @@ export function installLiveFeed(app){
    const id=command.id;
    try{
     await app.initialSnapshot;await app.historySaved();
-    const local=view.liveBoard&&await historyId(view.liveBoard,env.crypto)===id?{board:view.liveBoard}:
-     app.historyStore?await findLocalHistory(app.historyStore,id):null;
-    if(local)await app.draw(local.board);else await app.fetchSnapshot(id);
-    view.currentId=id;address.showBoard(id,false);
-    view.historyMode=detachedFrom(view.currentBoard,view.liveBoard);
+    const local=app.historyStore?await findLocalHistory(app.historyStore,id):null;
+    if(local)await app.draw(local.board,editedEntryId(local));
+    else{
+     try{await app.fetchSnapshot(id);}
+     catch(e){if(view.liveBoard&&await historyId(view.liveBoard,env.crypto)===id)await app.draw(view.liveBoard);else throw e;}
+    }
+    app.setCurrentId(id);address.showBoard(id,false);
+    view.historyMode=Boolean(view.currentArchiveId)||detachedFrom(view.currentBoard,view.liveBoard);
     app.showViewStatus();
     await app.refreshArrows();
    }catch{app.setStatus(STATUS.unavailable);}

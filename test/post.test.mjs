@@ -5,6 +5,7 @@ const board={schema:1,demo:true,objects:[
  {id:'c',type:'image',x:0,y:0,w:30,h:20,color:'#abcdef',src:'data:image/png;base64,AAAA'},
  {id:'d',type:'text',x:0,y:0,w:30,h:20,color:'#abcdef',text:'hello'}]};
 const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+const waitForEditor=async els=>{for(let i=0;i<50&&!els.json.value;i++)await new Promise(r=>setTimeout(r,10));};
 function env(opts={}){
  const els={},store=new Map(Object.entries(opts.storage||{})),calls=[],cap={};
  const element=tag=>({tag,children:[],style:{},attrs:{},listeners:{},append(x){this.children.push(x);},replaceChildren(...x){this.children=x;},setAttribute(k,v){this.attrs[k]=v;},addEventListener(k,v){this.listeners[k]=v;}});
@@ -81,7 +82,7 @@ test('edit URL loads the figure JSON into the editor and saving makes a new figu
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
   crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board}}:{ok:true}});
- createPostApp(a.e);await flush();
+ createPostApp(a.e);await waitForEditor(a.els);
  assert.equal(a.calls[0].action,'history_get');assert.equal(a.calls[0].id,id);
  assert.deepEqual(JSON.parse(a.els.json.value),board);
  assert.match(a.els.status.textContent,/編集中/);
@@ -96,7 +97,7 @@ test('edit URL loads the figure JSON into the editor and saving makes a new figu
  createPostApp(b.e);await flush();
  assert.equal(b.els.status.textContent,'図を取得できません');
 });
-test('edit URL prefers local history without a GAS round trip',async()=>{
+test('edit URL falls back to a local copy when GAS has no editable entry',async()=>{
  const {historyId}=await import('../history-sync.mjs');
  const {createHistoryStore,makeEntry}=await import('../history.mjs');
  const id=await historyId(board);
@@ -110,7 +111,8 @@ test('edit URL prefers local history without a GAS round trip',async()=>{
   crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})}});
  createPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
- assert.equal(a.calls.length,0);
+ assert.equal(a.calls.length,1);assert.equal(a.calls[0].action,'history_get');
+ assert.equal(a.els['history-save-panel'].hidden,true);
  assert.deepEqual(JSON.parse(a.els.json.value),board);
 });
 
@@ -129,6 +131,10 @@ test('edit URL with local miss falls back to GAS; invalid id is ignored',async()
  createPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(a.calls[0].action,'history_get');
  assert.deepEqual(JSON.parse(a.els.json.value),board);
+ const missing=env({pathname:'/whiteboard/post/'+id,indexedDB:idb,crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},reply:()=>({ok:false})});
+ createPostApp(missing.e);for(let i=0;i<50&&missing.els.status.textContent!=='図を取得できません';i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(missing.els.status.textContent,'図を取得できません');
  const b=env({noSearch:true,search:'?id=not-a-hash',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})}});
  createPostApp(b.e);await flush();
  assert.equal(b.calls.length,0);assert.equal(b.els.status.textContent,'ログイン済み');
@@ -148,4 +154,29 @@ test('insert falls back to GAS with status',async()=>{
  createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();els['insert-history'].checked=true;
  await els['post-button'].listeners.click();
  assert.match(els.status.textContent,/履歴に差し込みました/);
+});
+
+
+test('only a verified shared entry can be edited in place, with conflict and retry handling',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const id=await historyId(board),next={...board,objects:[{...board.objects[3],text:'changed'}]},contentId=await historyId(next);
+ let reply,updates=0;
+ const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},
+  reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:(updates++,reply)});
+ createPostApp(a.e);
+ await a.els['save-history'].listeners.click();assert.equal(updates,0);
+ await waitForEditor(a.els);assert.equal(a.els['history-save-panel'].hidden,false);
+ a.els.json.value=JSON.stringify(next);a.els.json.listeners.input();
+ reply={ok:false,error:'history conflict'};await a.els['save-history'].listeners.click();assert.match(a.els.status.textContent,/先に保存/);
+ reply={ok:true};await a.els['save-history'].listeners.click();assert.match(a.els.status.textContent,/保存内容を確認できません/);
+ reply={ok:true,entry:{id,contentId:'f'.repeat(64)}};await a.els['save-history'].listeners.click();assert.match(a.els.status.textContent,/保存内容を確認できません/);
+ reply={ok:true,entry:{id,contentId}};await a.els['save-history'].listeners.click();assert.match(a.els.status.textContent,/同じURLで履歴を保存しました/);
+ assert.equal(a.calls.at(-1).id,id);assert.equal(a.calls.at(-1).expectedContentId,id);assert.equal(a.cap.replaced,undefined);
+ await a.els['save-history'].listeners.click();assert.equal(a.calls.at(-1).expectedContentId,contentId);
+ assert.ok(a.calls.slice(1).every(c=>c.action==='history_update'));
+ const unchanged=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
+  storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},
+  reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:{ok:true,entry:{id}}});
+ createPostApp(unchanged.e);await waitForEditor(unchanged.els);await unchanged.els['save-history'].listeners.click();assert.match(unchanged.els.status.textContent,/同じURLで履歴を保存しました/);
 });
