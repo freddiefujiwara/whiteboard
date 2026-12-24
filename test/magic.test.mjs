@@ -13,14 +13,13 @@ function env(opts={}){
  },AbortSignal:{timeout:x=>x},crypto:{getRandomValues:b=>b.fill(7)},navigator:{clipboard:{writeText:async x=>{if(opts.clipFail)throw Error();cap.clip=x;}}},setTimeout:f=>cap.timer=f};
  return {e,els,calls,cap,token,state,google};
 }
-test('Google auth only, copy both URLs, explicit rotation and revoke',async()=>{
+test('Google auth only, one link for display and posting, explicit rotation and revoke',async()=>{
  const {e,els,calls,cap,token}=env();const app=createMagicAdmin(e);
  assert.equal(els.management.hidden,true);assert.equal(els.rotate.disabled,true);
- await app.copy('../');await app.mutate('revoke');await app.authenticate({});assert.equal(calls.length,0);
+ await app.copy();await app.mutate('revoke');await app.authenticate({});assert.equal(calls.length,0);
  await cap.login({credential:'google'});
  assert.equal(els.management.hidden,false);assert.equal(els.issue.disabled,true);
- await els['copy-view'].listeners.click();assert.equal(cap.clip,'https://example.invalid/whiteboard/#magic='+token);
- await els['copy-post'].listeners.click();assert.equal(cap.clip,'https://example.invalid/whiteboard/post/#magic='+token);
+ await els['copy-link'].listeners.click();assert.equal(cap.clip,'https://example.invalid/whiteboard/#magic='+token);
  await app.mutate('issue');assert.equal(calls.length,1);
  await els.rotate.listeners.click();assert.equal(calls.at(-1).expectedToken,token);assert.equal(calls.at(-1).newToken,'07'.repeat(32));
  await els.revoke.listeners.click();assert.equal(calls.at(-1).action,'magic_admin_revoke');assert.equal(els.issue.disabled,false);
@@ -31,7 +30,7 @@ test('Google auth only, copy both URLs, explicit rotation and revoke',async()=>{
 test('confirms destructive actions, rejects login failures and handles browser/API errors',async()=>{
  const a=env({yes:false,clipFail:true});const app=createMagicAdmin(a.e);await a.cap.login({credential:'x'});
  await app.mutate('rotate');await app.mutate('revoke');assert.equal(a.calls.length,1);
- await app.copy('../');assert.equal(a.els.status.textContent,'コピーできませんでした');
+ await app.copy();assert.equal(a.els.status.textContent,'コピーできませんでした');
  const b=env({fail:true});createMagicAdmin(b.e);await b.cap.login({credential:'x'});assert.equal(b.els.management.hidden,true);
  const c=env({failAction:'rotate'});createMagicAdmin(c.e);await c.cap.login({credential:'x'});await c.els.rotate.listeners.click();assert.match(c.els.status.textContent,/結果を確認できません/);assert.equal(c.els.management.hidden,true);
  const d=env({invalid:true});createMagicAdmin(d.e);await d.cap.login({credential:'x'});assert.equal(d.els.management.hidden,true);
@@ -42,6 +41,6 @@ test('busy prevents another action, copy, login or lock during request',async()=
  const {e,els,cap,calls}=env();let unblock;
  const original=e.fetch;e.fetch=async (...args)=>{if(JSON.parse(args[1].body).action==='magic_admin_rotate')await new Promise(r=>unblock=r);return original(...args)};
  const app=createMagicAdmin(e);await cap.login({credential:'x'});
- const p=app.mutate('rotate');await app.mutate('revoke');await app.copy('../');await app.authenticate({credential:'y'});els.lock.listeners.click();
+ const p=app.mutate('rotate');await app.mutate('revoke');await app.copy();await app.authenticate({credential:'y'});els.lock.listeners.click();
  assert.equal(calls.length,1);assert.equal(els.management.hidden,false);unblock();await p;assert.equal(calls.length,2);
 });

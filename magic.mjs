@@ -4,7 +4,7 @@ export function createMagicAdmin(env){
  const {document:d,window:w,location,fetch,AbortSignal,crypto,navigator:{clipboard},setTimeout}=env;
  const get=id=>d.getElementById(id);
  const management=get('management'),status=get('status'),login=get('login'),state=get('state');
- const buttons=['copy-view','copy-post','issue','rotate','revoke','lock'];
+ const buttons=['copy-link','issue','rotate','revoke','lock'];
  let credential=null,token=null,unlocked=false,busy=false;
  const refresh=()=>{
   management.hidden=!unlocked;login.hidden=unlocked;
@@ -43,14 +43,13 @@ export function createMagicAdmin(env){
   }catch{reset('結果を確認できません。Googleで再ログインして現在の状態を確認してください。');}
   finally{busy=false;refresh();}
  };
- const copy=async path=>{
+ const copy=async()=>{
   if(!unlocked||!token||busy)return;
-  const url=new URL(path,location.href);url.hash=new URLSearchParams({magic:token}).toString();
+  const url=new URL('../',location.href);url.hash=new URLSearchParams({magic:token}).toString();
   try{await clipboard.writeText(url.href);status.textContent='リンクをコピーしました';}
   catch{status.textContent='コピーできませんでした';}
  };
- get('copy-view').addEventListener('click',()=>copy('../'));
- get('copy-post').addEventListener('click',()=>copy('../post/'));
+ get('copy-link').addEventListener('click',copy);
  for(const action of ['issue','rotate','revoke'])get(action).addEventListener('click',()=>mutate(action));
  get('lock').addEventListener('click',()=>{if(!busy)reset('管理を終了しました。');});
  refresh();start();

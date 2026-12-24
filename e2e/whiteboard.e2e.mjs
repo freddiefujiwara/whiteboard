@@ -104,9 +104,9 @@ const server = createServer((req, res) => {
   }
   if(url.pathname==='/magic/app.js'){res.setHeader('content-type','text/javascript');res.end(magicBundle.contents);return;}
   if(url.pathname==='/magic/'){res.setHeader('content-type','text/html');res.end(magicHtml);return;}
-  if(url.pathname==='/post/app.js'){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
-  if(url.pathname==='/post/'){res.setHeader('content-type','text/html');res.end(postHtml);return;}
-  if (url.pathname === '/config.js') {
+  if(['/post/app.js','/whiteboard/post/app.js'].includes(url.pathname)){res.setHeader('content-type','text/javascript');res.end(postBundle.contents);return;}
+  if(['/post/','/whiteboard/post/'].includes(url.pathname)){res.setHeader('content-type','text/html');res.end(postHtml);return;}
+  if (['/config.js','/whiteboard/config.js'].includes(url.pathname)) {
     res.setHeader('content-type', 'text/javascript');
     res.end(`window.BOARD_ENDPOINT='http://127.0.0.1:${server.address().port}/gas';window.GOOGLE_CLIENT_ID='dummy-client-id';`);
     return;
@@ -524,9 +524,19 @@ try {
       await p.waitForSelector('#dummy-login');
       assert.equal(await p.locator('#management').isHidden(),true);
       await p.click('#dummy-login');await p.waitForSelector('#management:not([hidden])');
-      await p.click('#copy-post');
+      await p.click('#copy-link');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクをコピーしました');
-      assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),base+'post/#magic='+adminToken);
+      assert.equal(await p.evaluate(()=>navigator.clipboard.readText()),base+'#magic='+adminToken);
+      // A freshly opened browser using the single link can reach the posting
+      // page using the same authentication session, not a second share token.
+      const {context:shareContext,page:share}=await newPage({width:390,height:844});
+      try{
+        await share.goto(base+'#magic='+adminToken);
+        await share.waitForSelector('#post-link:not([hidden])');
+        await share.locator('#post-link').click();
+        await share.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
+      }finally{await shareContext.close();}
+
       const old=adminToken;p.once('dialog',x=>x.dismiss());await p.click('#rotate');assert.equal(adminToken,old);
       p.once('dialog',x=>x.accept());await p.click('#rotate');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
@@ -534,7 +544,7 @@ try {
       p.once('dialog',x=>x.accept());await p.click('#revoke');
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを無効化しました');
       assert.equal(adminToken,null);
-      assert.equal(await p.locator('#copy-post').isDisabled(),true);
+      assert.equal(await p.locator('#copy-link').isDisabled(),true);
       await p.click('#issue');await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='リンクを発行しました');
       assert.match(adminToken,/^[a-f0-9]{64}$/);
       await p.reload();await p.waitForSelector('#dummy-login');
