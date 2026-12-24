@@ -531,7 +531,7 @@ try {
       await viewer.page.goto(base+'#magic=dummy-magic-token');
       await waitText(viewer.page,state.board.objects.find(o=>o.id==='title').text);
       await statusIs(viewer.page,'接続中');
-      await p.goto(base+'post/#magic=dummy-magic-token');
+      await p.goto(base+'post/#magic=dummy-magic-token');assert.equal(await p.locator('#preview-button').count(),0);
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent==='ログイン済み');
       const postHeader=await headerBox();
       await p.locator('#json').fill('bad');assert.equal(await p.locator('#post-button').isDisabled(),true);
