@@ -44,6 +44,10 @@ test('picker opens actual thumbnails without broadcast; click dispatches exactly
  assert.equal(h.ui.sharedPicker.disabled,false);
  h.ui.sharedPicker.listeners.click();assert.equal(h.ui.sharedPanel.hidden,false);assert.equal(h.calls.length,0);
  const [first,last]=h.ui.sharedList.children;assert.equal(first.attributes['aria-current'],'true');assert.equal(first.children[0].children[0].attributes.viewBox,'0 0 1200 675');
+ assert.equal(first.lastChild.textContent,'最新・表示中');assert.equal(first.lastChild.hidden,false);
+ assert.equal(last.lastChild.textContent,'');assert.equal(last.lastChild.hidden,true);
+ assert.match(first.attributes['aria-label'],/図 1・最新・表示中：test/);
+ assert.match(last.attributes['aria-label'],/図 2：test/);
  const click=last.listeners.click();await started.promise;
  assert.equal(h.ui.sharedPicker.disabled,true);assert.equal(h.ui.sharedPanel.hidden,true);await h.app.navigateSharedHistory(h.a);assert.equal(h.calls.length,1);
  assert.deepEqual(h.calls[0],{url:h.session.endpoint,body:{action:'show_history',token:h.session.viewToken,id:h.b},signal:{ms:7000}});
@@ -68,7 +72,7 @@ test('picker cancel/outside/Escape, keyboard nav, live replacement and offline d
  h.ui.sharedPicker.listeners.click();fire('Escape');assert.equal(h.ui.sharedPanel.hidden,true);assert.equal(h.doc.activeElement,h.ui.sharedPicker);
  h.ui.sharedPicker.listeners.click();h.ui.sharedPicker.listeners.click();assert.equal(h.ui.sharedPanel.hidden,true);
  h.ui.sharedPicker.listeners.click();h.doc.activeElement=h.ui.sharedList.children[1];h.ui.sharedList.scrollTop=30;
- h.view.currentId=h.b;h.app.refreshSharedPicker();assert.equal(h.ui.sharedList.children[1].attributes['aria-current'],'true');
+ h.view.currentId=h.b;h.app.refreshSharedPicker();assert.equal(h.ui.sharedList.children[1].attributes['aria-current'],'true');assert.equal(h.ui.sharedList.children[0].lastChild.textContent,'最新');assert.equal(h.ui.sharedList.children[1].lastChild.textContent,'表示中');
  h.view.sharedChoices=[...h.view.sharedChoices].reverse();h.app.refreshSharedPicker();assert.equal(h.doc.activeElement.dataset.id,h.b);assert.equal(h.ui.sharedList.scrollTop,30);
  h.navigator.onLine=false;h.window.listeners.offline();assert.equal(h.ui.sharedPanel.hidden,true);assert.equal(h.calls.length,0);
 });

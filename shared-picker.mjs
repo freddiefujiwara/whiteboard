@@ -20,19 +20,19 @@ export function installSharedPicker(app){
   buttons.forEach((button,index)=>{
    const choice=choices()[index],current=choice.id===view.currentId;
    button.setAttribute('aria-current',String(current));button.setAttribute('aria-label',accessible(choice,index));
-   button.lastChild.textContent=label(choice,index);
+   const badge=button.lastChild;badge.textContent=[index===0?'最新':'',current?'表示中':''].filter(Boolean).join('・');badge.hidden=!badge.textContent;
   });
  }
  function render(){
   const signature=choices().map(c=>c.id+':'+c.contentId).join('|');
   if(signature!==rendered){
    const focus=io.document.activeElement?.dataset?.id,scroll=list.scrollTop;
-   buttons=choices().map((choice,index)=>{
+   buttons=choices().map(choice=>{
     const b=io.document.createElement('button');b.type='button';b.className='shared-choice';b.dataset.id=choice.id;
     const preview=io.document.createElement('span');preview.className='shared-preview';preview.setAttribute('aria-hidden','true');
     try{renderPreview(io.document,preview,validatePost(JSON.stringify(choice.board)));}catch{preview.textContent='プレビュー不可';b.disabled=true;}
-    const text=io.document.createElement('span');text.className='shared-label';text.textContent=label(choice,index);
-    b.append(preview,text);b.addEventListener('click',()=>app.navigateSharedHistory(choice.id));return b;
+    const badge=io.document.createElement('span');badge.className='shared-badge';badge.setAttribute('aria-hidden','true');badge.hidden=true;
+    b.append(preview,badge);b.addEventListener('click',()=>app.navigateSharedHistory(choice.id));return b;
    });
    list.replaceChildren(...buttons);rendered=signature;list.scrollTop=scroll;
    if(focus)buttons.find(b=>b.dataset.id===focus)?.focus({preventScroll:true});
