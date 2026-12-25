@@ -18,8 +18,13 @@ export function validatePost(raw){
  return canonicalBoard(s,objects);
 }
 export class RejectedPost extends Error{}
+export class RestorationBusy extends Error{}
 export async function request(fetch,AbortSignal,url,body,timeout=30000){
  const res=await jsonPost(fetch,url,body,{signal:AbortSignal.timeout(timeout)});
+ if(res.status===409){
+  let data;try{data=await res.json();}catch{}
+  if(data?.error==='history restoration in progress')throw new RestorationBusy('履歴の復元中です。少し待って再試行してください');
+ }
  if(res.status>=400&&res.status<500)throw new RejectedPost('投稿先がリクエストを拒否しました');
  if(!res.ok)throw Error('通信に失敗しました');
  const data=await res.json();
@@ -37,7 +42,7 @@ async function withGasFallback(primary,fallback,onFallback){
  try{
   const r=await primary();
   return {...r,route:'realtime'};
- }catch(e){if(e instanceof RejectedPost)throw e;}
+ }catch(e){if(e instanceof RejectedPost||e instanceof RestorationBusy)throw e;}
  onFallback();
  const r=await fallback();
  return {...r,route:'gas'};
@@ -58,7 +63,7 @@ export async function insertHistory({fetch,AbortSignal,gateway,session,board,onF
 }
 // Read from realtime first so an accepted but unsynced edit remains editable.
 export async function readHistory({fetch,AbortSignal,gateway,session,body,realtimeOnly=false}){
- const prepare=body.action==='history_prepare_edit';
+ const prepare=['history_prepare_edit','history_restore_info','history_restore_live'].includes(body.action);
  try{
   const response=await jsonPost(fetch,session.endpoint,body,{signal:AbortSignal.timeout(prepare?30000:7000)});
   if(response.ok)return response.json();
@@ -84,5 +89,5 @@ export async function reconcileFallback({historyRequest,fetch,AbortSignal,sessio
   const r=await request(fetch,AbortSignal,session.endpoint,{action:'publish_view',token:session.viewToken,postId,submittedAt,board},7000);
   await onSettled(r);
   await historyRequest('fallback_ack',{postId});
- }catch(e){if(!(e instanceof RejectedPost))await onPending(pending);}
+ }catch(e){if(!(e instanceof RejectedPost||e instanceof RestorationBusy))await onPending(pending);}
 }

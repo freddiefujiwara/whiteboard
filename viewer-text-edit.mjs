@@ -6,14 +6,19 @@ import {updateHistory,validatePost,RejectedPost} from './post-transport.mjs';
 // contain an unacknowledged edit.
 export function installTextEdit(app){
  const {env,io,ui,view,draftStore:store}=app;
- let presented=null,editor=null,saving=null,syncing=false,timer=null,clickTimer=null;
- const status=(text='',conflict=false)=>{
+ let presented=null,editor=null,saving=null,syncing=false,restoring=false,timer=null,clickTimer=null;
+ const status=(text='',conflict=false,canRestore=false)=>{
   ui.textSync.hidden=!text;
   ui.textStatus.textContent=text;
   ui.textDiscard.hidden=!conflict;
+  ui.textDiscard.disabled=restoring;
+  ui.textRestore.hidden=!canRestore;
+  ui.textRestore.disabled=restoring;
  };
  const holdLabels={'history capacity':'履歴上限：下書き保留','history deleted':'削除済：下書き保留','history update disabled':'編集無効：下書き保留','current board changed':'最新図変更：下書き保留'};
- const queueStatus=record=>status(record?.conflict?(holdLabels[record.reason]??'競合：下書き保留'):record?.steps?.length===0?'配信済・GAS同期待ち':record?'端末保存済・同期待ち':'',Boolean(record?.conflict));
+ const restoreLabels={'history capacity':'履歴上限','history update disabled':'編集無効','current board changed':'最新図変更','history restore changed':'削除状態変更',forbidden:'復元権限なし'};
+ const restorable=record=>record?.conflict&&record.reason==='history deleted'&&!record.submitted&&record.steps[0]?.expectedContentId===record.id;
+ const queueStatus=record=>status(record?.conflict?(holdLabels[record.reason]??'競合：下書き保留'):record?.steps?.length===0?'配信済・GAS同期待ち':record?'端末保存済・同期待ち':'',Boolean(record?.conflict),Boolean(restorable(record)));
  const redraw=id=>app.enqueue(async()=>{
   if(view.currentId===id)await app.draw(view.currentBoard,view.currentArchiveId);
  });
@@ -123,8 +128,46 @@ export function installTextEdit(app){
  };
  io.window.addEventListener('online',()=>app.syncTextDrafts());
  io.document.addEventListener('visibilitychange',()=>{if(!io.document.hidden)app.syncTextDrafts();});
+ // Restoring a deleted shared history is never automatic. The distributor
+ // provides a read-only confirmation of the actual live revision/tombstone,
+ // then verifies those same values again during the explicit restore.
+ ui.textRestore.addEventListener('click',async()=>{
+  const record=presented?.record;
+  if(restoring||!restorable(record)||!view.linked)return;
+  const {id,steps:[step]}=record,session=view.realtime,rev=view.rev;
+  const stillCurrent=()=>view.linked&&view.realtime===session&&view.currentId===id&&view.rev===rev;
+  restoring=true;status('復元確認中：下書き保留',true,true);
+  try{
+   if(!stillCurrent()||!view.liveBoard||await historyId(view.liveBoard,env.crypto)!==id)throw Error('最新図変更');
+   // If a previous restore response was lost, a read-only check can resume
+   // the existing archive without issuing another restore mutation.
+   const archived=await app.historyRequest('history_get',{id,edit:true},true);
+   if(!stillCurrent())throw Error('最新図変更');
+   if(archived.ok){
+    const entry=await checkedSnapshot(archived.entry,id,env.crypto);
+    if(archived.editable!==true||![step.expectedContentId,step.contentId].includes(entry.contentId??id))throw Error('競合');
+   }else{
+    if(archived.error!=='not found')throw Error('復元未確認');
+    const info=await app.historyRequest('history_restore_info',{id},true);
+    if(!stillCurrent())throw Error('最新図変更');
+    if(!info.ok)throw Error(restoreLabels[info.error]??'復元未確認');
+    if(info.id!==id||info.rev!==rev||typeof info.tombstone!=='string'||!/^1$|^[a-f0-9-]{36}$/i.test(info.tombstone))throw Error('復元未確認');
+    if(!io.window.confirm('削除済みの最新図だけを共有履歴に復元し、この下書きを同期します。よろしいですか？')){queueStatus(record);return;}
+    if(!stillCurrent())throw Error('最新図変更');
+    const result=await app.historyRequest('history_restore_live',{id,expectedContentId:id,expectedRev:rev,expectedTombstone:info.tombstone},true);
+    if(!result.ok)throw Error(restoreLabels[result.error]??'復元未確認');
+    if(result.retained!==true||result.entry?.id!==id||result.entry.rev!==rev||(result.entry.contentId??id)!==id)throw Error('復元未確認');
+   }
+   const resumed=await store.resume(id,step.contentId);
+   if(presented?.id===id){presented.record=await store.get(id);queueStatus(presented.record);}
+   if(resumed){app.syncTextDrafts();schedule();}
+  }catch(e){
+   const label=['競合',...Object.values(restoreLabels)].includes(e?.message)?e.message:'復元未確認';
+   if(presented?.id===id)status(label+'：下書き保留',true,true);
+  }finally{restoring=false;ui.textRestore.disabled=false;ui.textDiscard.disabled=false;}
+ });
  ui.textDiscard.addEventListener('click',async()=>{
-  if(!presented?.record?.conflict)return;
+  if(restoring||!presented?.record?.conflict)return;
   const id=presented.id;
   try{await store.discard(id);await redraw(id);}
   catch{status('下書きを破棄できません',true);}

@@ -1208,3 +1208,12 @@ test('safe live admission uses only the distributor endpoint',async()=>{
  assert.deepEqual(await app.historyRequest('history_prepare_edit',{id,expectedContentId:id},true),{ok:false,error:'history capacity'});
  assert.deepEqual(calls,[[realtime.endpoint,{action:'history_prepare_edit',token:'vt',id,expectedContentId:id}]]);
 });
+
+test('restore confirmation and mutation use only the distributor, never direct GAS',async()=>{
+ const {installArchive}=await import('../viewer-archive.mjs');
+ const calls=[],realtime={endpoint:'https://example.invalid/distributor',viewToken:'vt'};
+ const app={io:{fetch:async(url,o)=>{calls.push([url,JSON.parse(o.body)]);return {ok:false,status:503};},AbortSignal,window:{BOARD_ENDPOINT:'https://example.invalid/gas'}},view:{realtime},address:{}};
+ installArchive(app);
+ for(const action of ['history_restore_info','history_restore_live'])await assert.rejects(app.historyRequest(action,{id:'a'.repeat(64)}),/history unavailable/);
+ assert.deepEqual(calls.map(c=>c[0]),[realtime.endpoint,realtime.endpoint]);
+});

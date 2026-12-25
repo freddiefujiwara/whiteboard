@@ -45,7 +45,7 @@ const state = {
 };
 const archives=new Map(),deletedIds=new Set(),heldHistory=new Set();
 const displayClients=new Set();
-let displayCursor=0,historyCursor=0,historyChanged=null,prepareRequests=[],blockedArchiveId=null;
+let displayCursor=0,historyCursor=0,historyChanged=null,prepareRequests=[],restoreRequests=[],blockedArchiveId=null;
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if(url.pathname==='/realtime/events'&&url.searchParams.get('t')==='dummy-view-token'){
@@ -133,6 +133,15 @@ const server = createServer((req, res) => {
           if(deletedIds.has(id)){res.end(JSON.stringify({ok:false,error:'history deleted'}));return;}
           const entry=archives.get(id)??{id,rev:String(state.rev),board:state.board};archives.set(id,entry);
           res.end(JSON.stringify({ok:true,entry,editable:true}));
+        } else if(j.action==='history_restore_info'||j.action==='history_restore_live'){
+          assert.equal(url.pathname,'/realtime');const id=await historyId(state.board),rev=String(state.rev);
+          if(j.token!=='dummy-view-token'||j.id!==id){res.end(JSON.stringify({ok:false,error:'current board changed'}));return;}
+          if(!deletedIds.has(id)){res.end(JSON.stringify({ok:false,error:'history restore changed'}));return;}
+          if(j.action==='history_restore_info'){res.end(JSON.stringify({ok:true,id,rev,tombstone:'1'}));return;}
+          restoreRequests.push(j);
+          if(j.expectedRev!==rev||j.expectedContentId!==id||j.expectedTombstone!=='1'){res.end(JSON.stringify({ok:false,error:'history restore changed'}));return;}
+          const entry={id,rev,board:state.board};archives.set(id,entry);deletedIds.delete(id);
+          res.end(JSON.stringify({ok:true,retained:true,entry,editable:true}));
         } else if(j.action==='history_get'){
           const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true,...(heldHistory.has(j.id)?{pending:true}:{})}:{ok:false,error:'not found'}));
         } else if(j.action==='history_update'){
@@ -926,6 +935,31 @@ try {
       state.rev=liveRev+1;state.board=board(state.rev,'未登録図編集後の新規投稿');
       for(const screen of [p,other])await waitText(screen,'未登録図編集後の新規投稿');
     }finally{await first.context.close();await second.context.close();archives.delete(id);blockedArchiveId=null;}
+  });
+  await check('直接文字編集: 削除済み最新図は明示確認だけ復元し、端末下書きと同一IDを保持',async()=>{
+    const liveRev=Math.max(Date.now(),state.rev+2),live=board(liveRev,'削除済みの最新図'),id=await historyId(live);
+    state.rev=liveRev;state.board=live;archives.delete(id);deletedIds.add(id);blockedArchiveId=id;
+    const first=await newPage({width:390,height:844},{realSse:true}),second=await newPage({width:390,height:844},{realSse:true});
+    const before=restoreRequests.length;
+    try{
+      const p=first.page,other=second.page;
+      for(const screen of [p,other]){await screen.goto(base+'#magic=dummy-magic-token');await waitText(screen,'削除済みの最新図');await statusIs(screen,'接続中');}
+      await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('復元する下書き');await p.locator('#status').click();
+      await p.locator('#text-draft-restore').waitFor({state:'visible'});
+      assert.match(await p.locator('#text-sync-status').textContent(),/削除済/);
+      assert.equal(archives.has(id),false);assert.equal(await firstText(other),'削除済みの最新図');
+      await p.reload();await waitText(p,'復元する下書き');await p.locator('#text-draft-restore').waitFor({state:'visible'});
+      p.once('dialog',d=>d.dismiss());await p.locator('#text-draft-restore').click();
+      await p.waitForFunction(()=>!document.querySelector('#text-draft-restore').disabled);
+      assert.equal(restoreRequests.length,before);assert.equal(deletedIds.has(id),true);
+      p.once('dialog',d=>d.accept());await p.locator('#text-draft-restore').click();
+      await waitText(other,'復元する下書き');await p.locator('#text-draft-restore').waitFor({state:'hidden'});
+      assert.deepEqual(restoreRequests.slice(before),[{action:'history_restore_live',token:'dummy-view-token',id,expectedContentId:id,expectedRev:String(liveRev),expectedTombstone:'1'}]);
+      assert.equal(archives.get(id).board.objects[1].text,'復元する下書き');
+      assert.equal(archives.get(id).rev,String(liveRev));assert.equal(state.board,live);assert.equal(state.rev,liveRev);
+      assert.equal(deletedIds.has(id),false);
+      assert.equal(postRequests.at(-1).action,'history_update');
+    }finally{await first.context.close();await second.context.close();archives.delete(id);deletedIds.delete(id);blockedArchiveId=null;}
   });
   await check('直接文字編集: API切断中に端末へ保存し再読込、復帰後に同じIDへ順次同期',async()=>{
     const old=board(1,'オフライン前'),id=await historyId(old),rev=String(state.rev-1);
