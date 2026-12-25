@@ -78,3 +78,11 @@ test('realtime-only confirmation never treats the older GAS snapshot as queue co
  await assert.rejects(readHistory(args),/history unavailable/);
  assert.deepEqual(calls,[session.endpoint]);
 });
+
+test('live admission is realtime-only even when caller forgets, with a longer preparation timeout',async()=>{
+ const {readHistory}=await import('../post-transport.mjs');
+ const calls=[],session={endpoint:'https://realtime.invalid',viewToken:'vt'},body={action:'history_prepare_edit',id:'a'.repeat(64),expectedContentId:'a'.repeat(64)};
+ const args={fetch:async(url,o)=>{calls.push([url,JSON.parse(o.body)]);return fake({},503);},AbortSignal:{timeout:ms=>{assert.equal(ms,30000);return undefined;}},gateway:'https://gas.invalid',session,body};
+ await assert.rejects(readHistory(args),/history unavailable/);
+ assert.deepEqual(calls,[[session.endpoint,body]]);
+});

@@ -1198,3 +1198,13 @@ test('an unobserved edited live archive protects deletion until its content is d
  await env.els['delete-board'].listeners.click();assert.equal(texts(env)[0],'still live');
  assert.ok(!sent.includes('prepare_history_delete'));assert.ok(!sent.includes('publish_view'));
 });
+
+test('safe live admission uses only the distributor endpoint',async()=>{
+ const {installArchive}=await import('../viewer-archive.mjs');
+ const calls=[],realtime={endpoint:'https://example.invalid/distributor',viewToken:'vt'};
+ const app={io:{fetch:async(url,o)=>{calls.push([url,JSON.parse(o.body)]);return {ok:true,json:async()=>({ok:false,error:'history capacity'})};},AbortSignal,window:{BOARD_ENDPOINT:'https://example.invalid/gas'}},view:{realtime},address:{}};
+ installArchive(app);
+ const id='a'.repeat(64);
+ assert.deepEqual(await app.historyRequest('history_prepare_edit',{id,expectedContentId:id},true),{ok:false,error:'history capacity'});
+ assert.deepEqual(calls,[[realtime.endpoint,{action:'history_prepare_edit',token:'vt',id,expectedContentId:id}]]);
+});

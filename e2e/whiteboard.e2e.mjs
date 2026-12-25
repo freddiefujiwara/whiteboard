@@ -45,7 +45,7 @@ const state = {
 };
 const archives=new Map(),deletedIds=new Set(),heldHistory=new Set();
 const displayClients=new Set();
-let displayCursor=0,historyCursor=0,historyChanged=null;
+let displayCursor=0,historyCursor=0,historyChanged=null,prepareRequests=[],blockedArchiveId=null;
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if(url.pathname==='/realtime/events'&&url.searchParams.get('t')==='dummy-view-token'){
@@ -123,10 +123,18 @@ const server = createServer((req, res) => {
         } else if(j.action==='history_list'){
           res.end(JSON.stringify({ok:true,entries:[...archives.values()].map(({id,rev,inserted,contentId})=>({id,rev,...(inserted?{inserted:true}:{}),...(contentId?{contentId}:{})})),deletedIds:(j.knownIds||[]).filter(id=>deletedIds.has(id))}));
         } else if(j.action==='history_put'){
-          const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||(!old.contentId&&Number(j.rev)<Number(old.rev)))archives.set(id,{id,rev:j.rev,board:j.board,...(j.inserted?{inserted:true}:{})});
+          const id=await historyId(j.board),old=archives.get(id);if(id===blockedArchiveId){res.writeHead(503);res.end('{}');return;}if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||(!old.contentId&&Number(j.rev)<Number(old.rev)))archives.set(id,{id,rev:j.rev,board:j.board,...(j.inserted?{inserted:true}:{})});
           res.end(JSON.stringify({ok:true,entry:{id,rev:archives.get(id).rev}}));
+        } else if(j.action==='history_prepare_edit'){
+          assert.equal(url.pathname,'/realtime');prepareRequests.push(j);
+          const id=await historyId(state.board);
+          if(j.token!=='dummy-view-token'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
+          if(j.id!==id||j.expectedContentId!==id){res.end(JSON.stringify({ok:false,error:'current board changed'}));return;}
+          if(deletedIds.has(id)){res.end(JSON.stringify({ok:false,error:'history deleted'}));return;}
+          const entry=archives.get(id)??{id,rev:String(state.rev),board:state.board};archives.set(id,entry);
+          res.end(JSON.stringify({ok:true,entry,editable:true}));
         } else if(j.action==='history_get'){
-          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true,...(heldHistory.has(j.id)?{pending:true}:{})}:{ok:false}));
+          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true,...(heldHistory.has(j.id)?{pending:true}:{})}:{ok:false,error:'not found'}));
         } else if(j.action==='history_update'){
           postRequests.push({...j,route:url.pathname});
           if(j.token!=='dummy-view-token'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
@@ -868,7 +876,11 @@ try {
     const first=await newPage({width:390,height:844},{realSse:true}),second=await newPage({width:390,height:844},{realSse:true});
     try{
       const p=first.page,other=second.page;
-      for(const screen of [p,other]){await screen.goto(base+'#magic=dummy-magic-token');await waitText(screen,'最新の直接編集前');await statusIs(screen,'接続中');}
+      // The previous arrow is tested only after the target archive is actually
+      // available on this browser. Shared background sync is asynchronous.
+      await p.goto(base+'?id='+priorId+'#magic=dummy-magic-token');await waitText(p,'直前の履歴');
+      await p.goto(base);await waitText(p,'最新の直接編集前');await statusIs(p,'接続中');
+      await other.goto(base+'#magic=dummy-magic-token');await waitText(other,'最新の直接編集前');await statusIs(other,'接続中');
       const originalPath=new URL(p.url()).pathname;
       await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('最新を文字編集');
       await p.locator('#status').click();
@@ -887,6 +899,33 @@ try {
       assert.equal(new URL(p.url()).pathname,originalPath);
       await p.locator('#history-next').click();await waitText(p,'次の新規投稿');
     }finally{await first.context.close();await second.context.close();archives.delete(id);archives.delete(priorId);}
+  });
+  await check('直接文字編集: 未登録の最新図でも配信サーバーの安全な初回登録から同じIDへ即時反映',async()=>{
+    const liveRev=Math.max(Date.now(),state.rev+2),live=board(liveRev,'未登録の最新図'),id=await historyId(live);
+    state.rev=liveRev;state.board=live;archives.delete(id);blockedArchiveId=id;
+    const first=await newPage({width:390,height:844},{realSse:true}),second=await newPage({width:390,height:844},{realSse:true});
+    const before=prepareRequests.length;
+    try{
+      // The mock rejects ordinary history_put for this ID from all viewers.
+      // The edit must not depend on background sync or upload its draft.
+      for(const screen of [first.page,second.page]){
+        await screen.goto(base+'#magic=dummy-magic-token');await waitText(screen,'未登録の最新図');await statusIs(screen,'接続中');
+      }
+      const p=first.page,other=second.page;assert.equal(archives.has(id),false);
+      const originalPath=new URL(p.url()).pathname;
+      await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('未登録図を直接編集');await p.locator('#status').click();
+      for(const screen of [p,other]){
+        await waitText(screen,'未登録図を直接編集');await statusIs(screen,'接続中');
+        assert.equal(new URL(screen.url()).pathname,originalPath);
+        await screen.waitForFunction(()=>document.querySelector('#history-next').disabled);
+      }
+      assert.deepEqual(prepareRequests.slice(before),[{action:'history_prepare_edit',token:'dummy-view-token',id,expectedContentId:id}]);
+      assert.equal(archives.get(id).board.objects[1].text,'未登録図を直接編集');
+      assert.equal(archives.get(id).rev,String(liveRev));assert.equal(state.board,live);assert.equal(state.rev,liveRev);
+      assert.equal(postRequests.at(-1).action,'history_update');
+      state.rev=liveRev+1;state.board=board(state.rev,'未登録図編集後の新規投稿');
+      for(const screen of [p,other])await waitText(screen,'未登録図編集後の新規投稿');
+    }finally{await first.context.close();await second.context.close();archives.delete(id);blockedArchiveId=null;}
   });
   await check('直接文字編集: API切断中に端末へ保存し再読込、復帰後に同じIDへ順次同期',async()=>{
     const old=board(1,'オフライン前'),id=await historyId(old),rev=String(state.rev-1);

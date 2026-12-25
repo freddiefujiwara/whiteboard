@@ -83,3 +83,10 @@ test('realtime accepted drafts survive until confirmation, while unsent steps re
  assert.equal(await store.discard('id'),true);
  await store.append('id',a);await store.ack('id','a',true);await store.settle('id','a');assert.equal(await store.get('id'),undefined);
 });
+
+test('admission refusal reason persists with the protected draft',async()=>{
+ const db=fakeIDB(),store=createTextDraftStore(db.idb,'scope');
+ await store.append('id',a);
+ assert.equal(await store.conflict('id','a','history capacity'),true);
+ assert.deepEqual(await store.get('id'),{id:'id',steps:[a],conflict:true,reason:'history capacity'});
+});

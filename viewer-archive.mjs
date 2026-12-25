@@ -34,7 +34,7 @@ export function installArchive(app){
  const {io,view,address}=app;
  let timer=null,syncing=false,refreshRequested=false;
  app.historyRequest=async(action,params,realtimeOnly=false)=>{
-  if(action==='history_list'||action==='history_get')return readHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session:view.realtime,body:{action,token:view.realtime.viewToken,...params},realtimeOnly});
+  if(action==='history_list'||action==='history_get'||action==='history_prepare_edit')return readHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session:view.realtime,body:{action,token:view.realtime.viewToken,...params},realtimeOnly});
   const r=await jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action,token:view.realtime.viewToken,...params},{signal:io.AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('history unavailable');return r.json();
  };
