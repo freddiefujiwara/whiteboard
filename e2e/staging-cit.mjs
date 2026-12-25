@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {randomUUID} from 'node:crypto';
 import {historyId} from '../history-sync.mjs';
+import {HISTORY_LIMIT} from '../history.mjs';
 import {createBusyRetry} from './staging-mutation.mjs';
 import {assertStagingEndpoints,assertFixtureCapacity,fixtureCleanupIds,shouldRestore,requestClass} from './staging-safety.mjs';
 
@@ -198,7 +199,11 @@ const allowedBrowserActions=new Set(['magic','history_get','history_list','read'
 const editedBoard=dummyBoard('CIT history edited',`staging only / run ${runId} / edit`);
 const staleBoard=dummyBoard('CIT stale edit',`staging only / run ${runId} / stale`);
 const editContentId=await historyId(editedBoard),staleContentId=await historyId(staleBoard);
-async function newGuardedPage(){
+const retryBoard=dummyBoard('CIT retry after lost response',`staging only / run ${runId} / retry`);
+const retryContentId=await historyId(retryBoard);
+const browserEditIds=new Set([editContentId,staleContentId,retryContentId]);
+async function newGuardedPage(faults={}){
+
  const context=await browser.newContext({viewport:{width:1280,height:800},serviceWorkers:'block'});
  const page=await context.newPage();
  await context.route('**/*',async route=>{
@@ -213,7 +218,24 @@ async function newGuardedPage(){
      const body=JSON.parse(req.postData()||'{}');
      if(!allowedBrowserActions.has(body.action))throw Error();
      if(body.action==='history_put'&&!knownFixtureIds.has(await historyId(body.board)))throw Error();
-     if(body.action==='history_update'&&(body.id!==fixtureIds[0]||![editContentId,staleContentId].includes(await historyId(body.board))))throw Error();
+     if(body.action==='history_update'&&(body.id!==fixtureIds[0]||!browserEditIds.has(await historyId(body.board))))throw Error();
+     // Fault injection is restricted to already-authorized stage requests
+     // for this run. Real GAS responses are not replaced by mock successes.
+     if(faults.offlineReads&&['history_list','history_get'].includes(body.action)){
+      faults.blockedReads=(faults.blockedReads??0)+1;
+      return route.abort('timedout');
+     }
+     if(faults.loseUpdateReply&&body.action==='history_update'&&await historyId(body.board)===retryContentId){
+      faults.loseUpdateReply=false;
+      faults.updateBody=body;
+      // Send the exact guarded request to real staging and deliberately lose
+      // only its response at the browser. Never repeat an unknown result here.
+      const accepted=await writeOnce(body,'history_update','lost reply injection');
+      faults.committed=accepted?.ok===true&&accepted.entry?.id===body.id&&accepted.entry?.contentId===retryContentId;
+      if(!faults.committed)unexpected.push('lost reply injection did not commit');
+      return route.abort('timedout');
+     }
+     if(faults.updateBody&&body.action==='history_update')faults.replayMatches=JSON.stringify(body)===JSON.stringify(faults.updateBody);
      return route.continue();
     }catch{unexpected.push('unexpected staging mutation');return route.abort();}
    }
@@ -384,6 +406,142 @@ try {
   await assertLiveUnchanged(rev3,boardV1);
   await first.context.close();await second.context.close();
   console.log('ok - CIT CAS conflict: stale second editor rejected; accepted contents and live board unchanged');
+
+  // Two already-open, authenticated clients have independent IndexedDB
+  // caches. One device temporarily loses GAS archive reads; neither receives
+  // production realtime events (they are deliberately blocked above).
+  scenario='network failure and recovery';
+  const online=await newGuardedPage(),offlineFaults={offlineReads:false},offline=await newGuardedPage(offlineFaults);
+  for(const viewer of [online,offline]){
+   await viewer.page.goto(individualUrl(idA),{waitUntil:'domcontentloaded'});
+   await waitBoard(viewer.page,editedBoard);
+   assertIndividualUrl(viewer.page,idA);
+  }
+  offlineFaults.offlineReads=true;
+  const loss={loseUpdateReply:true};
+  const retryEditor=await newGuardedPage(loss);
+  await retryEditor.page.goto(editUrl(idA),{waitUntil:'domcontentloaded'});
+  await retryEditor.page.waitForSelector('#save-history:enabled',{timeout:45000});
+  const retryInput=JSON.stringify(retryBoard);
+  await retryEditor.page.locator('#json').fill(retryInput);
+  await retryEditor.page.locator('#save-history').click();
+  await retryEditor.page.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('履歴を保存できません'),null,{timeout:60000});
+  assert.ok(loss.committed,'real staging accepted the request before the browser lost its reply');
+  assert.equal(await retryEditor.page.locator('#json').inputValue(),retryInput,'unknown outcome preserves unsaved input');
+  const committed=await getFixture(idA,retryContentId,retryBoard);
+  assert.equal(committed.rev,baseEntry.rev);
+  await assertLiveUnchanged(rev3,boardV1);
+  console.log('ok - CIT network failure: real write succeeded but browser lost response; input preserved and API checked');
+
+  scenario='identical resubmission';
+  const beforeReplay=await api({action:'history_list',token});
+  assertStageOk(beforeReplay,'history_list','before retry');
+  await retryEditor.page.locator('#save-history').click();
+  await retryEditor.page.waitForFunction(()=>document.querySelector('#status')?.textContent==='同じURLで履歴を保存しました',null,{timeout:60000});
+  assert.equal(loss.replayMatches,true,'second browser submission is the identical request, including its old expectedContentId');
+  const replayed=await getFixture(idA,retryContentId,retryBoard);
+  assert.equal(replayed.rev,committed.rev,'idempotent replay must keep original history revision');
+  const afterReplay=await api({action:'history_list',token});
+  assertStageOk(afterReplay,'history_list','after retry');
+  assert.ok(JSON.stringify(beforeReplay.entries)===JSON.stringify(afterReplay.entries),'replay must not duplicate/move history entries');
+  await assertLiveUnchanged(rev3,boardV1);
+  await retryEditor.context.close();
+  console.log('ok - CIT identical resubmission: same payload accepted without duplicate/reorder/live revision change');
+
+  scenario='multiple-device archive convergence';
+  // Allow realistic staging latency: background history sync is scheduled
+  // after the previous round + 15s. No reload is used for initial convergence.
+  await online.page.bringToFront();
+  await online.page.waitForFunction(title=>document.querySelector('.wb-text')?.textContent===title,titleOf(retryBoard),{timeout:120000});
+  await offline.page.bringToFront();
+  await offline.page.waitForFunction(title=>document.querySelector('.wb-text')?.textContent===title,titleOf(editedBoard),{timeout:30000});
+  const stopWaiting=Date.now()+90000;
+  while(!offlineFaults.blockedReads&&Date.now()<stopWaiting)await new Promise(resolve=>setTimeout(resolve,500));
+  assert.ok(offlineFaults.blockedReads>0,'temporarily disconnected device attempted a real archive sync');
+  assert.equal(await offline.page.locator('.wb-text').first().textContent(),titleOf(editedBoard),'disconnected device keeps its cached figure');
+  offlineFaults.offlineReads=false;
+  await offline.page.waitForFunction(title=>document.querySelector('.wb-text')?.textContent===title,titleOf(retryBoard),{timeout:120000});
+  for(const viewer of [online,offline])assertIndividualUrl(viewer.page,idA);
+  // A cached restart must also reproduce the updated content under the same ID.
+  await offline.page.reload({waitUntil:'domcontentloaded'});
+  await waitBoard(offline.page,retryBoard);
+  assertIndividualUrl(offline.page,idA);
+  await online.context.close();await offline.context.close();
+  console.log('ok - CIT multiple devices: online sync, disconnected cache, automatic reconnect and cached restart converge');
+
+  scenario='data boundaries';
+  // Exercise valid/invalid boundaries on the SAME run-owned archive ID.
+  // Creating a 21st entry in shared history would evict pre-existing data;
+  // instead check the 20-ID capacity API and over-limit read rejection.
+  const empty={schema:1,demo:true,objects:[]};
+  const emptyId=await historyId(empty);
+  async function updateBoundary(board,expected,step){
+   const result=await writeFixture({action:'history_update',token,id:idA,expectedContentId:expected,board},'history_update',step);
+   assertStageOk(result,'history_update',step);
+   const contentId=await historyId(board);
+   assert.equal(result.entry?.id,idA);
+   assert.equal(result.entry?.contentId??result.entry?.id,contentId);
+   const entry=await getFixture(idA,contentId,board);
+   assert.equal(entry.rev,baseEntry.rev);
+   return contentId;
+  }
+  await updateBoundary(empty,retryContentId,'empty board');
+  const emptyViewer=await newGuardedPage();
+  await emptyViewer.page.goto(individualUrl(idA),{waitUntil:'domcontentloaded'});
+  await emptyViewer.page.locator('#edit-link').waitFor({state:'visible',timeout:30000});
+  await emptyViewer.page.waitForFunction(id=>document.querySelector('#edit-link')?.href.endsWith('/'+id),idA,{timeout:30000});
+  assertIndividualUrl(emptyViewer.page,idA);
+  assert.equal(await emptyViewer.page.locator('.wb-text').count(),0,'authenticated empty board contains no text');
+  await emptyViewer.context.close();
+  const boundary={schema:1,demo:true,objects:[
+   text('title',20,20,1150,20,'x'.repeat(200)),
+   {id:'image',type:'image',x:80,y:120,w:100,h:100,color:'#ffffff',
+    src:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='},
+  ]};
+  const boundaryId=await updateBoundary(boundary,emptyId,'valid 200 chars and embedded image');
+  const imageViewer=await newGuardedPage();
+  await imageViewer.page.goto(individualUrl(idA),{waitUntil:'domcontentloaded'});
+  await waitBoard(imageViewer.page,boundary);
+  assertIndividualUrl(imageViewer.page,idA);
+  // The red 1×1 PNG is scaled by Fabric into the board image rectangle.
+  // Inspect an interior pixel of the rendered canvas, accounting for fit.
+  const redPixel=await imageViewer.page.evaluate(()=>{
+   const canvas=document.querySelector('#board'),ctx=canvas.getContext('2d');
+   const width=canvas.clientWidth,height=canvas.clientHeight;
+   const scale=Math.min(width/1200,height/675);
+   const x=(width-1200*scale)/2+130*scale,y=(height-675*scale)/2+170*scale;
+   const pixel=ctx.getImageData(Math.floor(x*canvas.width/width),Math.floor(y*canvas.height/height),1,1).data;
+   return pixel[0]>220&&pixel[1]<50&&pixel[2]<50&&pixel[3]===255;
+  });
+  assert.ok(redPixel,'embedded image must actually render in the browser');
+  await imageViewer.context.close();
+  for(const invalid of [
+   {...boundary,objects:[{...boundary.objects[0],text:'x'.repeat(201)},boundary.objects[1]]},
+   {...boundary,objects:[boundary.objects[0],{...boundary.objects[1],src:'https://example.invalid/image.png'}]},
+   {...boundary,objects:[boundary.objects[0],{...boundary.objects[1],src:'data:image/png;base64,'+'A'.repeat(120000)}]},
+  ]){
+   const refused=await writeOnce({action:'history_update',token,id:idA,expectedContentId:boundaryId,board:invalid},'history_update','invalid boundary');
+   assert.ok(refused.ok===false&&refused.error==='invalid request','invalid text/image boundary must be denied');
+   await getFixture(idA,boundaryId,boundary);
+  }
+  const atLimit=await api({action:'history_list',token});
+  assertStageOk(atLimit,'history_list','capacity boundary');
+  assert.ok(atLimit.entries.length<=HISTORY_LIMIT&&[...initialIds].every(id=>atLimit.entries.some(entry=>entry.id===id)),
+   'shared history stays within limit; all pre-existing entries preserved');
+  const knownIds=atLimit.entries.map(e=>e.id);
+  while(knownIds.length<HISTORY_LIMIT){
+   const candidate=(await historyId(dummyBoard('CIT capacity probe',runId+'-'+knownIds.length)));
+   assert.ok(!knownIds.includes(candidate),'synthetic capacity ID is distinct');
+   knownIds.push(candidate);
+  }
+  assertStageOk(await api({action:'history_list',token,knownIds}),'history_list','20 known IDs');
+  const overflow=await api({action:'history_list',token,knownIds:[...knownIds,await historyId(dummyBoard('CIT overflow probe',runId))]});
+  assert.ok(overflow.ok===false&&overflow.error==='invalid ids','21 known IDs must be rejected');
+  // Restore the fixture contents for the original deletion scenario below.
+  await updateBoundary(editedBoard,boundaryId,'restore synthetic history');
+  await assertLiveUnchanged(rev3,boardV1);
+  console.log('ok - CIT data boundaries: authenticated empty board, embedded image/200 chars, 201/external/oversize rejection, 20/21 ID limits without eviction');
+
 
   // Actual GAS history deletion, not UI live-delete (the latter would call
   // the realtime endpoint, which this staging-only CIT deliberately blocks).
