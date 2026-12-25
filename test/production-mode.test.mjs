@@ -25,6 +25,26 @@ test('only explicit authenticated legacy contract permits old transport; malform
  f.env.fetch=async()=>{throw Error('network');};await assert.rejects(negotiateProductionTransport(f.env,session));
  await assert.rejects(negotiateProductionTransport(f.env,{...session,authority:'https://other.example.invalid'}));
 });
+test('read-only capability retries transient lock contention but remains fail-closed',async()=>{
+ const payload={ok:true,mode:'unified',generation,scope},busy={ok:false,error:'busy'};
+ const f=fixture('unified',generation),calls=[];
+ f.env.fetch=async url=>{calls.push(url);return new Response(JSON.stringify(calls.length===1?busy:payload));};
+ assert.equal((await negotiateProductionTransport(f.env,session)).mode,'unified');
+ assert.deepEqual(calls,[authority,authority,session.endpoint]);
+ calls.length=0;
+ f.env.fetch=async url=>{calls.push(url);return new Response(JSON.stringify(busy));};
+ await assert.rejects(negotiateProductionTransport(f.env,session),/通信方式/);
+ assert.deepEqual(calls,[authority,authority,authority]);
+ calls.length=0;
+ f.env.fetch=async url=>{calls.push(url);return new Response(JSON.stringify({ok:false,error:'forbidden'}));};
+ await assert.rejects(negotiateProductionTransport(f.env,session));
+ assert.deepEqual(calls,[authority]);
+ calls.length=0;
+ const cancel=new AbortController();
+ f.env.fetch=async url=>{calls.push(url);setTimeout(()=>cancel.abort(),20);return new Response(JSON.stringify(busy));};
+ await assert.rejects(negotiateProductionTransport(f.env,session,cancel.signal),/通信を中止/);
+ assert.deepEqual(calls,[authority]);
+});
 test('explicit unified proof binds authority and generation; downgrade or generation swap is never silent',async()=>{
  const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session);
  assert.equal(proof.generation,generation);assert.equal(proof.scope,scope);

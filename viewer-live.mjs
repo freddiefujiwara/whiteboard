@@ -12,26 +12,16 @@ export function readView(io,url,view,extra){
  return jsonPost(io.fetch,url,{action:'read_view',token:view.realtime.viewToken,...extra},{signal:io.AbortSignal.timeout(7000)});
 }
 
-// Render timing reports. The key stays in this tab's memory; normal viewers
-// never send telemetry.
-export function installTiming(app){
- const {io,view}=app;const {location,history,performance}=io;
+// Retired timing links may contain a former reporting credential. Strip it
+// locally without retaining it or making any request. Other fragment fields
+// (such as a login link) are preserved for their normal handler.
+export function stripLegacyMeasure(app){
+ const {location,history}=app.io;
  const fragment=new URLSearchParams(location.hash.slice(1));
- const candidate=fragment.get('measure');
- const timingKey=/^[A-Za-z0-9_-]{32,128}$/.test(candidate??'')?candidate:null;
- if(timingKey){
-  fragment.delete('measure');
-  const rest=fragment.toString();
-  try{history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));}catch{}
- }
- const epochMs=t=>Math.round(performance.timeOrigin+t);
- app.reportTiming=(revision,requested,received,rendered)=>{
-  const key=timingKey||view.realtime?.viewToken;
-  if(!key)return;
-  jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action:'render_timing',key,rev:revision,
-   requestedAtMs:epochMs(requested),receivedAtMs:epochMs(received),renderedAtMs:epochMs(rendered)},
-   {mode:'no-cors',keepalive:true}).catch(()=>{});
- };
+ if(!fragment.has('measure'))return;
+ fragment.delete('measure');
+ const rest=fragment.toString();
+ try{history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));}catch{}
 }
 
 // The live feed: SSE plus read_view polling, both delivering the same messages.
@@ -91,7 +81,7 @@ export function installLiveFeed(app){
   data.requestToReceiveMs=fetchMs.toFixed(1);
   data.receiveToDrawMs=drawMs.toFixed(1);
   data.revision=view.rev;
-  app.reportTiming(view.rev,requested,received,drawn);
+  // Browser-local timing counters for tests only; no telemetry request.
  }
  app.poll=async()=>{
   if(document.hidden||!view.linked||view.inFlight>=6)return;
@@ -127,7 +117,7 @@ export function installLiveFeed(app){
     if(j.action==='history_updated'){await applyHistoryChange(j);return;}
     if(j.action==='insert_history'){app.acceptInsert(j);return;}
     const received=performance.now();
-    if(await app.acceptBoard(j)){view.sseHealthy=true;app.setStatus(STATUS.live);app.reportTiming(view.rev,received,received,performance.now());}
+    if(await app.acceptBoard(j)){view.sseHealthy=true;app.setStatus(STATUS.live);recordTiming(received,received,received);}
    }catch{}
   };
   es.onerror=()=>{view.sseHealthy=false;app.refreshSharedPicker?.();es.close();if(!app.activateTransport||view.linked)liveRetry=io.setTimeout(app.connectSse,3000);};

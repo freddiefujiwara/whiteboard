@@ -8,15 +8,6 @@ const validEndpoint=(value,page)=>{
  const u=new URL(value);
  return (u.protocol==='https:'||u.protocol==='http:'&&u.hostname==='127.0.0.1'&&page?.origin===u.origin)&&!u.username&&!u.password&&!u.search&&!u.hash;
 };
-const busy=Symbol('transport busy');
-const unavailable=()=>Error('通信方式を確認できません');
-function waitForTransportRetry(ms,signal){
- return new Promise((resolve,reject)=>{
-  const canceled=()=>{clearTimeout(timer);reject(Error('通信を中止しました'));};
-  const timer=setTimeout(()=>{signal?.removeEventListener('abort',canceled);resolve();},ms);
-  signal?.addEventListener('abort',canceled,{once:true});
- });
-}
 const known=new WeakMap();
 const marker=authority=>'wb-transport-authority:'+authority;
 const legacyMarker=authority=>'wb-transport-legacy:'+authority;
@@ -30,32 +21,26 @@ const remembered=(storage,authority)=>{
 export async function negotiateProductionTransport(env,session,signal,{allowOfflineLegacy=false,retryTransient=false}={}){
  const authority=env.window.BOARD_ENDPOINT,page=new URL(env.location?.href??'https://invalid.invalid/');
  if(!session?.endpoint||session.endpoint===authority||!session.viewToken||!validEndpoint(authority,page)||!validEndpoint(session.endpoint,page)||session.authority&&session.authority!==authority)throw Error('認証済み通信先を確認できません');
- async function probe(url,timeout){
-  const timed=env.AbortSignal.timeout(timeout);
-  let res;
-  try{res=await jsonPost(env.fetch,url,{action:'transport_mode',token:session.viewToken},{signal:signal?AbortSignal.any([signal,timed]):timed});}
-  catch(e){if(signal?.aborted)throw Error('通信を中止しました');return null;}
-  if([502,503,504].includes(res.status))return null;
-  const data=await res.json();
-  if(signal?.aborted)throw Error('通信を中止しました');
-  if(res.ok&&data?.ok===false&&data.error==='busy')return busy;
-  if(!res.ok||data?.ok!==true||!opaque(data.scope)||!['legacy','unified','frozen'].includes(data.mode)||!(data.mode==='unified'?hex(data.generation):data.generation===null))throw unavailable();
-  return data;
- }
  async function query(url,timeout){
-  let result=await probe(url,timeout);
-  if(retryTransient){
-   // Retry read-only mode checks, never an authenticated refusal or a write.
-   for(const delay of [400,1100]){
-    if(result!==null&&result!==busy)break;
-    signal?.throwIfAborted();
-    await waitForTransportRetry(delay,signal);
-    result=await probe(url,Math.min(timeout,6000));
+  for(let attempt=0;;attempt++){
+   const timed=env.AbortSignal.timeout(timeout);
+   let res;
+   try{res=await jsonPost(env.fetch,url,{action:'transport_mode',token:session.viewToken},{signal:signal?AbortSignal.any([signal,timed]):timed});}
+   catch(e){if(signal?.aborted)throw Error('通信を中止しました');return null;}
+   if([502,503,504].includes(res.status))return null;
+   const data=await res.json();
+   if(signal?.aborted)throw Error('通信を中止しました');
+   // GAS can briefly hold its script lock while synchronizing. Only retry
+   // the read-only capability probe; never retry rejected writes or relax
+   // the mode, generation, or scope checks.
+   if(res.ok&&data?.ok===false&&data.error==='busy'&&attempt<2){
+    await new Promise(resolve=>setTimeout(resolve,350));
+    if(signal?.aborted)throw Error('通信を中止しました');
+    continue;
    }
+   if(!res.ok||data?.ok!==true||!opaque(data.scope)||!['legacy','unified','frozen'].includes(data.mode)||!(data.mode==='unified'?hex(data.generation):data.generation===null))throw Error('通信方式を確認できません');
+   return data;
   }
-  // A server that returned busy did respond: it is not an offline proof.
-  if(result===busy)throw unavailable();
-  return result;
  }
  const data=await query(authority,30000);
  if(!data){

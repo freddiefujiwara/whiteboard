@@ -1199,6 +1199,7 @@ try {
       await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('履歴に差し込みました'));
     }finally{await context.close();}
   });
+  assert.equal(state.counts.timing,0,"viewer must not send production rendering telemetry");
   console.log(`\n${results.length} e2e checks passed`);
 } finally {
   await browser.close();

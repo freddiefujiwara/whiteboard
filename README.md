@@ -38,7 +38,7 @@ BOARD_ENDPOINT='https://script.google.com/macros/s/<deployment>/exec' npm run bu
 出力 `dist/` がGitHub Pagesに載せる画面です。`BOARD_ENDPOINT` は
 公開される閲覧用URLで、秘密値ではありません。
 
-模擬GASでPC／スマホ幅の反映時間を測る場合:
+模擬GAS・配信APIでPC／スマホ幅の反映時間をローカル計測する場合（本番GASへの描画ログ送信なし、CIでも送信0を検証）:
 
 ```sh
 npm run build
@@ -53,6 +53,10 @@ node scripts/browser.mjs
 鍵画面は表示・投稿と同じ origin（`/whiteboard/magic/`）にあり、GAS の管理 API で権限と現在のリンクを確認します。旧閲覧セッションだけが残っているブラウザでは、鍵画面で一度だけ Google ログインしてください。
 
 ## Staging CIT
+
+共有ステージングは統一方式へ移行済みです。CIは `node e2e/staging-unified-cit.mjs` で、実ステージングGASの認証・世代・スコープ・履歴の内容ハッシュと順序・キュー・拒否応答を確認し、検証済みの履歴を読み取り専用の配信fixtureとして実ステージング画面のPC/スマホ表示を確認します。本番配信URLには通信せず、実ステージングのデータも書き換えません。投稿・編集・削除・復旧の結合テストは通常CIの独立loopback CITで維持します。
+
+### 旧方式の実ステージングCIT（旧方式専用）
 
 `npm run test:staging-cit` はデプロイ済みステージング画面と実ステージングGAS APIを使い、以下の10系統を検証します。
 

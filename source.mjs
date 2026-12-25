@@ -5,7 +5,7 @@ import {createHistoryStore} from './history.mjs';
 import {createBoardRenderer} from './board-renderer.mjs';
 import {createViewerAddress} from './viewer-history.mjs';
 import {installLocalHistory,installArchive,installStartup} from './viewer-archive.mjs';
-import {installTiming,installLiveFeed} from './viewer-live.mjs';
+import {stripLegacyMeasure,installLiveFeed} from './viewer-live.mjs';
 import {installDisplay,installNavigation,installDelete,installBannerActions} from './viewer-controls.mjs';
 import {installSession,installKeepAwake,installVersionCheck} from './viewer-shell.mjs';
 import {installTextEdit} from './viewer-text-edit.mjs';
@@ -78,9 +78,10 @@ export function createApp(env){
   historyEnabled:Boolean(historyStore&&env.crypto?.subtle),
   view:createViewState(address.route)};
  const {view}=app;
+ stripLegacyMeasure(app);
  installQueue(app);
  const legacy=()=>{
-  for(const install of [installLocalHistory,installDisplay,installArchive,installStartup,installLiveFeed,installTextEdit,installTiming,installNavigation,installDelete])install(app);
+  for(const install of [installLocalHistory,installDisplay,installArchive,installStartup,installLiveFeed,installTextEdit,installNavigation,installDelete])install(app);
  };
  // Tests and explicit legacy embedding retain their synchronous controller.
  // The production browser always supplies a negotiation function.
@@ -116,10 +117,10 @@ export function createApp(env){
       }).finally(()=>{checking=null;});
       await checking;
      }
-     io.fetch=async(url,o={})=>{
+     io.fetch=async(url,o)=>{
       cancel.signal.throwIfAborted();
       await ensureNetwork();
-      const signal=o.signal?AbortSignal.any([o.signal,cancel.signal]):cancel.signal;
+      const signal=AbortSignal.any([o.signal,cancel.signal]);
       signal.throwIfAborted();return original(url,{...o,signal});
      };
      legacy();app.transportMode=mode='legacy';view.realtime=next;view.linked=true;ui.editLink.hidden=false;ui.pptxSave.disabled=false;
@@ -148,7 +149,7 @@ export function createApp(env){
  app.session.start();
  installVersionCheck(app);
  installBannerActions(app);
- return {fit:renderer.fit,draw:(...a)=>app.draw?.(...a),poll:(...a)=>app.poll?.(...a),navigateHistory:(...a)=>app.navigateHistory?.(...a),navigateSharedHistory:(...a)=>app.navigateSharedHistory?.(...a),onCredential:app.onCredential,connectSse:(...a)=>app.connectSse?.(...a),startLogin:app.startLogin,checkVersion:app.checkVersion,reportTiming:(...a)=>app.reportTiming?.(...a),element:renderer.element,layoutTextLayer:renderer.layoutTextLayer,syncArchive:(...a)=>app.syncArchive?.(...a),openSnapshot:(...a)=>app.openSnapshot?.(...a),
+ return {fit:renderer.fit,draw:(...a)=>app.draw?.(...a),poll:(...a)=>app.poll?.(...a),navigateHistory:(...a)=>app.navigateHistory?.(...a),navigateSharedHistory:(...a)=>app.navigateSharedHistory?.(...a),onCredential:app.onCredential,connectSse:(...a)=>app.connectSse?.(...a),startLogin:app.startLogin,checkVersion:app.checkVersion,element:renderer.element,layoutTextLayer:renderer.layoutTextLayer,syncArchive:(...a)=>app.syncArchive?.(...a),openSnapshot:(...a)=>app.openSnapshot?.(...a),
   get keepAwake(){return keepAwake.current;},
   getState:()=>({rev:view.rev,linked:view.linked,errors:view.errors,currentBoard:view.currentBoard,last:view.last,inFlight:view.inFlight})};
 }
