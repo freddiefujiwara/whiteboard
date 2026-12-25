@@ -110,8 +110,22 @@ assert.equal(session.ok, true, 'staging magic exchange must succeed');
 assert.ok(session.viewToken, 'staging magic exchange must return a view token');
 const realtime = session.endpoint ? new URL(session.endpoint) : null;
 const token = session.viewToken;
-const stageCapability=await api({action:'transport_mode',token});
-assert.ok(stageCapability?.ok===true&&stageCapability.mode==='legacy'&&stageCapability.generation===null&&/^[a-f0-9]{64}$/.test(stageCapability.scope),'real staging GAS must confirm its provisioned legacy capability before fixture writes');
+// A read-only capability check may transiently return busy while GAS holds its lock.
+// Keep the same strict legacy-only gate; log only allowlisted status and
+// structural booleans, never the response, token, generation, or scope.
+let stageCapability;
+for (let attempt = 0; attempt < 4; attempt++) {
+  stageCapability = await api({action:'transport_mode',token});
+  if (stageCapability?.error !== 'busy' || attempt === 3) break;
+  console.log('retry - staging transport_mode: busy');
+  await new Promise(resolve => setTimeout(resolve, 2000));
+}
+const mode = ['legacy','unified','frozen'].includes(stageCapability?.mode) ? stageCapability.mode : 'unknown';
+const capabilityError = ['busy','forbidden','transport scope unavailable','invalid request','invalid unified action','journal unavailable'].includes(stageCapability?.error) ? stageCapability.error : 'unclassified';
+const generationIsNull = stageCapability?.generation === null;
+const scopeIsValid = /^[a-f0-9]{64}$/.test(stageCapability?.scope);
+assert.ok(stageCapability?.ok === true && mode === 'legacy' && generationIsNull && scopeIsValid,
+  `real staging GAS must confirm its provisioned legacy capability before fixture writes (ok=${stageCapability?.ok === true}, mode=${mode}, generationIsNull=${generationIsNull}, scopeIsValid=${scopeIsValid}, error=${capabilityError})`);
 console.log('ok - real staging GAS confirmed legacy mode');
 
 // A real staging link and viewing session must not be management authority.
