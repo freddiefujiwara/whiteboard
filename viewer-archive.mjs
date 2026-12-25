@@ -1,6 +1,6 @@
 import {makeEntry} from './history.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,checkedSnapshot,snapshotRecord,editedEntryId} from './history-sync.mjs';
-import {historyTimeline,sameBoard,showHistoryArrows,STATUS} from './viewer-history.mjs';
+import {historyTimeline,sameBoard,showHistoryArrows,sharedHistoryTargets,STATUS} from './viewer-history.mjs';
 import {reconcileFallback,readHistory} from './post-transport.mjs';
 import {jsonPost} from './transport.mjs';
 import {realtimeUrl,readView} from './viewer-live.mjs';
@@ -26,6 +26,12 @@ export function installLocalHistory(app){
   const {entries,index,liveEntry}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId,view.liveBoard===board?liveId:null);
   view.entries=entries;view.index=index;view.liveEntry=liveEntry;
   showHistoryArrows(ui.prev,ui.next,entries,index);
+  view.sharedTargets=sharedHistoryTargets(entries,index,liveEntry,view.liveBoard===board?liveId:null,view.sharedArchiveIds);
+  app.refreshSharedArrows?.();
+  if(!liveId&&board&&app.historyEnabled&&view.liveBoard===board&&index>0){
+   const id=await historyId(board,app.env.crypto).catch(()=>null);
+   if(view.entries===entries&&view.liveBoard===board){view.sharedTargets=sharedHistoryTargets(entries,index,liveEntry,id,view.sharedArchiveIds);app.refreshSharedArrows?.();}
+  }
  };
 }
 
@@ -91,14 +97,15 @@ export function installArchive(app){
   syncing=true;
   try{
    if(!address.route.id||!view.historyMode)await reconcile().catch(()=>{});
-   await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated);await app.refreshArrows();
+   await app.historySaved();const remote=await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated);view.sharedArchiveIds=new Set(remote.map(e=>e.id));await app.refreshArrows();
   }
-  catch{}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
+  catch{view.sharedArchiveIds=new Set();await app.refreshArrows();}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
  };
  app.fetchSnapshot=async id=>{
   const r=await app.historyRequest('history_get',{id});
   if(!r.ok)throw Error('not found');
   const entry=await checkedSnapshot(r.entry,id);
+  view.sharedArchiveIds?.add(id);
   const local=app.historyStore?await findLocalHistory(app.historyStore,id):null;
   const record=snapshotRecord(entry,Date.now());
   if(app.historyStore){

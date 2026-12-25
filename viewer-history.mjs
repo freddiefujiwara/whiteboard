@@ -32,7 +32,34 @@ export function showHistoryArrows(prev,next,entries,index){
  prev.disabled=index<0||index>=entries.length-1;
  next.disabled=index<=0;
  next.textContent='▶';
- next.setAttribute('aria-label','次の版');
+ next.setAttribute('aria-label','この端末だけ次の版');
+}
+
+// Live is already known by the realtime server; other entries must have a
+// verified shared archive ID rather than just a locally computed content ID.
+export function sharedHistoryTargets(entries,index,liveEntry,liveId,retainedIds){
+ const target=index2=>{
+  const entry=entries[index2];
+  if(entry===liveEntry&&liveId)return liveId;
+  return entry?.remoteId&&(!retainedIds||retainedIds.has(entry.remoteId))?entry.remoteId:null;
+ };
+ const pick=delta=>{
+  if(index<0)return null;
+  for(let i=index+delta;i>=0&&i<entries.length;i+=delta){
+   const id=target(i);
+   if(typeof id==='string'&&/^[a-f0-9]{64}$/.test(id))return id;
+  }
+  return null;
+ };
+ return {prev:pick(1),next:pick(-1)};
+}
+
+// Check whether the real painted rectangle has a touch-size left/right gutter.
+// Use the height before a fallback footer is reserved, so resizing cannot
+// oscillate between footer and gutter layouts.
+export function hasLocalGutters(width,fullHeight,boardWidth,boardHeight){
+ const scale=Math.min(width/boardWidth,fullHeight/boardHeight);
+ return (width-boardWidth*scale)/2>=44;
 }
 
 export function createViewerAddress(location,history){

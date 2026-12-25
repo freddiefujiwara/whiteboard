@@ -51,10 +51,12 @@ export function installLiveFeed(app){
  });
  // Display commands are transient and separate from live board revisions.
  // Serialize with history navigation and live rendering; never publish a scene.
+ let pendingDisplay=Promise.resolve();
  async function applyDisplay(command){
-  if(!isHistoryId(command.id)||!Number.isSafeInteger(command.cursor)||command.cursor<=(view.displayCursor??-1))return;
+  if(!isHistoryId(command.id)||!Number.isSafeInteger(command.cursor))return;
+  if(command.cursor<=(view.displayCursor??-1))return pendingDisplay;
   view.displayCursor=command.cursor;
-  return app.enqueue(async()=>{
+  pendingDisplay=app.enqueue(async()=>{
    const id=command.id;
    try{
     await app.initialSnapshot;await app.historySaved();
@@ -70,7 +72,9 @@ export function installLiveFeed(app){
     await app.refreshArrows();
    }catch{app.setStatus(STATUS.unavailable);}
   });
+  return pendingDisplay;
  }
+ app.applyDisplay=applyDisplay;
  async function applyHistoryChange(command){
   if(!isHistoryId(command.id)||!Number.isSafeInteger(command.cursor)||command.cursor<=(view.historyCursor??-1))return;
   view.historyCursor=command.cursor;
@@ -106,14 +110,14 @@ export function installLiveFeed(app){
    if(j.historyChanged)await applyHistoryChange(j.historyChanged);
    if(Number.isSafeInteger(j.historyCursor))view.historyCursor=Math.max(view.historyCursor??0,j.historyCursor);
   }catch{view.errors++;if(!view.sseHealthy)app.setStatus(view.fallbackPreview?STATUS.fallback:STATUS.reconnecting);}
-  finally{view.inFlight--;}
+  finally{view.inFlight--;app.refreshSharedArrows?.();}
  };
  app.connectSse=()=>{
   if(!view.realtime?.endpoint)return;
   const u=new URL(view.realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
   u.searchParams.set('t',view.realtime.viewToken);
   const es=new io.EventSource(u);
-  es.onopen=()=>{view.sseHealthy=true;app.setStatus(connectionStatus(view.historyMode,view.rev));};
+  es.onopen=()=>{view.sseHealthy=true;app.setStatus(connectionStatus(view.historyMode,view.rev));app.refreshSharedArrows?.();};
   es.onmessage=async ev=>{
    try{const j=JSON.parse(ev.data);
     if(j.action==='show_history'){await applyDisplay(j);return;}
@@ -123,6 +127,6 @@ export function installLiveFeed(app){
     if(await app.acceptBoard(j)){view.sseHealthy=true;app.setStatus(STATUS.live);app.reportTiming(view.rev,received,received,performance.now());}
    }catch{}
   };
-  es.onerror=()=>{view.sseHealthy=false;es.close();io.setTimeout(app.connectSse,3000);};
+  es.onerror=()=>{view.sseHealthy=false;app.refreshSharedArrows?.();es.close();io.setTimeout(app.connectSse,3000);};
  };
 }
