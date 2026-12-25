@@ -136,7 +136,7 @@ assert.ok(!knownFixtureIds.has(originalId),'fixture must differ from original li
 async function requireEditable(id){
  const r=await api({action:'history_get',token,id,edit:true});
  assertStageOk(r,'history_get','edit feature preflight');
- assert.equal(r.editable,true,'staging HISTORY_UPDATE_ENABLED=true is required; enable in staging only before CIT');
+ assert.equal(r.editable,true,'staging API must return editable:true for authenticated history editing');
  return r.entry;
 }
 if(initialList.entries.length)await requireEditable(initialList.entries[0].id);
