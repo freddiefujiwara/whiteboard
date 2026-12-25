@@ -31,7 +31,7 @@ export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl
  const exclusive=fn=>locks.request(key,{mode:'exclusive',ifAvailable:true},lock=>{if(!lock)throw Error('operation in progress');return fn();});
  function load(){const raw=storage.getItem(key);if(raw===null)return null;const d=JSON.parse(raw);if(!validOp(d.op,generation)||!['local','pending','conflict','committed'].includes(d.status))throw Error('invalid local pending operation');return d;}
  function save(d){storage.setItem(key,JSON.stringify(d));if(JSON.stringify(load())!==JSON.stringify(d))throw Error('local operation not durable');}
- function status(){return {head:copy(head),selectedId:selected??head?.latestId??null,pending:copy(load())};}
+ function status(){return {head:copy(head),selectedId:selected??head?.latestId??null,displayCursor,pending:copy(load())};}
  async function rpc(url,body){
   let r,data;
   try{r=await fetch(url.href,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',body:JSON.stringify({...body,token}),signal:AbortSignal.timeout(timeoutMs)});}
