@@ -11,7 +11,9 @@
 //   script host, and the exact staging GAS endpoint may be contacted. The
 //   realtime endpoint returned by the magic exchange (which currently points
 //   at the production realtime server) is blocked by the route guard, so
-//   this CIT can never write to production through the realtime path.
+//   this CIT can never contact production through the realtime path. The
+//   exact read-only legacy mode handshake alone is answered by a test
+//   fixture based on the actual staging GAS capability; not a live peer.
 // - Boards are dummy fixtures. The original staging board is read first and
 //   restored at the end.
 import assert from 'node:assert/strict';
@@ -20,7 +22,7 @@ import {randomUUID} from 'node:crypto';
 import {historyId} from '../history-sync.mjs';
 import {HISTORY_LIMIT} from '../history.mjs';
 import {createBusyRetry} from './staging-mutation.mjs';
-import {assertStagingEndpoints,assertFixtureCapacity,fixtureCleanupIds,shouldRestore,requestClass} from './staging-safety.mjs';
+import {assertStagingEndpoints,assertFixtureCapacity,fixtureCleanupIds,shouldRestore,requestClass,guardedLegacyCapability} from './staging-safety.mjs';
 
 const stagingUrl = new URL(
   process.env.STAGING_URL || 'https://freddiefujiwara.com/whiteboard/staging/');
@@ -108,6 +110,9 @@ assert.equal(session.ok, true, 'staging magic exchange must succeed');
 assert.ok(session.viewToken, 'staging magic exchange must return a view token');
 const realtime = session.endpoint ? new URL(session.endpoint) : null;
 const token = session.viewToken;
+const stageCapability=await api({action:'transport_mode',token});
+assert.ok(stageCapability?.ok===true&&stageCapability.mode==='legacy'&&stageCapability.generation===null&&/^[a-f0-9]{64}$/.test(stageCapability.scope),'real staging GAS must confirm its provisioned legacy capability before fixture writes');
+console.log('ok - real staging GAS confirmed legacy mode');
 
 // A real staging link and viewing session must not be management authority.
 for (const proof of [{}, {token:magicToken}, {adminToken:session.viewToken}]) {
@@ -193,9 +198,9 @@ if (process.env.EXPECTED_STAGING_BUILD) {
 
 const browser = await chromium.launch();
 const unexpected = [];
-let blockedRealtime=0;
+let blockedRealtime=0,isolatedModeResponses=0;
 let started=false;
-const allowedBrowserActions=new Set(['magic','history_get','history_list','read','read_view','fallback_get','history_put','history_update']);
+const allowedBrowserActions=new Set(['magic','history_get','history_list','read','read_view','fallback_get','history_put','history_update','transport_mode']);
 const editedBoard=dummyBoard('CIT history edited',`staging only / run ${runId} / edit`);
 const staleBoard=dummyBoard('CIT stale edit',`staging only / run ${runId} / stale`);
 const editContentId=await historyId(editedBoard),staleContentId=await historyId(staleBoard);
@@ -241,8 +246,12 @@ async function newGuardedPage(faults={}){
    }
    if(req.method()==='GET')return route.continue();
   }
-  if(kind==='realtime')blockedRealtime++;
-  else unexpected.push('unexpected browser request');
+  if(kind==='realtime'){
+   let body;try{body=JSON.parse(req.postData()||'null');}catch{}
+   const capability=guardedLegacyCapability({url,method:req.method(),body,realtime,token,capability:stageCapability});
+   if(capability){isolatedModeResponses++;return route.fulfill({status:200,contentType:'application/json',headers:{'access-control-allow-origin':'https://freddiefujiwara.com'},body:JSON.stringify(capability)});}
+   blockedRealtime++;
+  }else unexpected.push('unexpected browser request');
   return route.abort();
  });
  return {context,page};
@@ -562,6 +571,8 @@ try {
   console.log('ok - CIT history deletion: read/list/tombstone and stale replay verified against real GAS');
 
   assert.equal(unexpected.length,0,'unexpected browser requests were blocked by the staging guard');
+  assert.ok(isolatedModeResponses>0,'staging browser must negotiate the isolated legacy peer');
+  console.log(`ok - ${isolatedModeResponses} isolated read-only legacy handshakes; zero realtime network contact`);
   if(blockedRealtime)console.log(`ok - ${blockedRealtime} realtime requests blocked by the staging guard`);
 } catch(error) {
   // Playwright errors may include the URL's magic fragment or browser input.

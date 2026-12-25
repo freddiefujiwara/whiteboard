@@ -7,10 +7,10 @@ const board=text=>({schema:1,demo:true,objects:[{id:'t',type:'text',x:10,y:10,w:
 const first='1'.repeat(64),second='2'.repeat(64),gen='a'.repeat(64);
 function el(id=''){return {id,hidden:true,disabled:false,style:{},attrs:{},listeners:{},children:[],value:'',scrollHeight:40,
  addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},replaceChildren(...c){this.children=c;},append(...c){this.children.push(...c);},appendChild(c){c.parentNode=this;this.children.push(c);},focus(){},select(){},setSelectionRange(a,b){this.selection=[a,b];},remove(){this.removed=true;},blur(){this.listeners.blur?.();}};}
-async function setup({route=null,canWrite=true,legacyDrafts=false,emptyStart=false,windowNavigator=false}={}){
+async function setup({route=null,canWrite=true,legacyDrafts=false,emptyStart=false,windowNavigator=false,initialHistoryGate=null}={}){
  const b1=board('old'),b2=board('latest');let rows=[{id:first,version:1,order:1,board:b1,contentId:await historyId(b1)},{id:second,version:1,order:2,board:b2,contentId:await historyId(b2)}];
  if(emptyStart)rows=[];
- let seq=2,cursor=0,selected=second,pending=null,confirm=true,selection=null,failRead=false,submitMode='committed',sourceKind='distribution',badHistory=false,readGate=null,submitGate=null,historyGate=null,afterPaint=null,missingHead=false;
+ let seq=2,cursor=0,selected=second,pending=null,confirm=true,selection=null,failRead=false,submitMode='committed',sourceKind='distribution',badHistory=false,readGate=null,submitGate=null,historyGate=initialHistoryGate,afterPaint=null,missingHead=false;
  const requests=[],paints=[],addresses=[],timers=[],intervals=[],store=new Map(),statusState=()=>({head:missingHead?null:{seq,digest:seq.toString(16).padStart(64,'0'),records:rows.map(({board,...meta})=>meta),latestId:rows.at(-1)?.id??null,board:rows.at(-1)?.board??null,source:sourceKind},selectedId:selected,displayCursor:cursor,pending});
  const ui=Object.fromEntries('root status textLayer deleteButton editLink pptxSave prev next textSync textStatus textDiscard textRestore journalRetry heldInput heldOutput sharedPicker sharedPanel sharedList sharedClose localFooter'.split(' ').map(k=>[k,el(k)]));
  const window=Object.assign(el(),{getSelection:()=>selection,confirm:()=>confirm,navigator:{onLine:true,...(canWrite?{locks:{request(){}}}:{})}});
@@ -215,4 +215,32 @@ test('ordinary confirmed polling does not swallow a mouse edit click, but a chan
  const stale=f.tap('t','mouse'),oldTimer=f.timers.at(-1);
  await f.external('new version');await f.app.poll();oldTimer.f();
  assert.equal(stale.children.length,0);assert.equal(f.view.currentBoard.objects[0].text,'new version');f.dispose();
+});
+
+// An old history thumbnail may resolve while a newer head is being painted.
+// It must never publish the old snapshot's choices after the head has moved.
+test('thumbnail completion during a newer head paint cannot publish stale choices',async()=>{
+ const initialHistoryGate=deferred(),paintGate=deferred(),paintStarted=deferred();
+ const f=await setup({initialHistoryGate});
+ try {
+  await waitFor(()=>f.requests.some(r=>Array.isArray(r)&&r[0]==='history'&&r[1]===first));
+  assert.deepEqual(f.view.sharedChoices.map(r=>r.id),[second]);
+  const basePrepare=f.app.renderer.prepare;
+  f.app.renderer.prepare=b=>{const scene=basePrepare(b);paintStarted.resolve();return {...scene,objects:paintGate.promise.then(()=>scene.objects)};};
+  // Intercept the real digest so we can wait for the old thumbnail's verification, without relying on a timer race.
+  const verified=deferred(),subtle=f.app.env.crypto.subtle;
+  const originalDigest=subtle.digest.bind(subtle);
+  // The pending history read returns the existing verified old row after the new head begins repainting.
+  await f.external('new head');
+  const polling=f.app.poll();await paintStarted.promise;
+  const before=f.view.sharedChoices.map(r=>r.id);
+  f.app.env.crypto={subtle:{digest:async(...args)=>{const result=await originalDigest(...args);verified.resolve();return result;}}};
+  initialHistoryGate.resolve();
+  // Wait for observed hash completion and its queued continuation, not a time-dependent race.
+  await verified.promise;await tick();
+  assert.deepEqual(f.view.sharedChoices.map(r=>r.id),before);
+  paintGate.resolve();await polling;
+  await waitFor(()=>f.view.sharedChoices.length===2);
+  assert.equal(f.view.sharedChoices[0].board.objects[0].text,'new head');
+ }finally{initialHistoryGate.resolve();paintGate.resolve();f.dispose();}
 });

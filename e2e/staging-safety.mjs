@@ -40,3 +40,13 @@ export function requestClass(url,stagingUrl,endpoint,realtime){
  }
  return 'unexpected';
 }
+
+// The staging viewer must negotiate with both peers, but its configured
+// realtime URL is production. Never contact it: the fixture supplies ONLY
+// the confirmed staging GAS legacy capability, and all other realtime
+// requests stay blocked. No mock unified mode or write response is allowed.
+export function guardedLegacyCapability({url,method,body,realtime,token,capability}){
+ if(!realtime||url.href!==realtime.href||method!=='POST'||!body||body.action!=='transport_mode'||body.token!==token||Object.keys(body).sort().join(',')!=='action,token')return null;
+ if(capability?.ok!==true||capability.mode!=='legacy'||capability.generation!==null||!isHistoryId(capability.scope))return null;
+ return {ok:true,mode:'legacy',scope:capability.scope,generation:null};
+}
