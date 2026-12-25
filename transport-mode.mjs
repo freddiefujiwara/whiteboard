@@ -22,15 +22,25 @@ export async function negotiateProductionTransport(env,session,signal,{allowOffl
  const authority=env.window.BOARD_ENDPOINT,page=new URL(env.location?.href??'https://invalid.invalid/');
  if(!session?.endpoint||session.endpoint===authority||!session.viewToken||!validEndpoint(authority,page)||!validEndpoint(session.endpoint,page)||session.authority&&session.authority!==authority)throw Error('認証済み通信先を確認できません');
  async function query(url,timeout){
-  const timed=env.AbortSignal.timeout(timeout);
-  let res;
-  try{res=await jsonPost(env.fetch,url,{action:'transport_mode',token:session.viewToken},{signal:signal?AbortSignal.any([signal,timed]):timed});}
-  catch(e){if(signal?.aborted)throw Error('通信を中止しました');return null;}
-  if([502,503,504].includes(res.status))return null;
-  const data=await res.json();
-  if(signal?.aborted)throw Error('通信を中止しました');
-  if(!res.ok||data?.ok!==true||!opaque(data.scope)||!['legacy','unified','frozen'].includes(data.mode)||!(data.mode==='unified'?hex(data.generation):data.generation===null))throw Error('通信方式を確認できません');
-  return data;
+  for(let attempt=0;;attempt++){
+   const timed=env.AbortSignal.timeout(timeout);
+   let res;
+   try{res=await jsonPost(env.fetch,url,{action:'transport_mode',token:session.viewToken},{signal:signal?AbortSignal.any([signal,timed]):timed});}
+   catch(e){if(signal?.aborted)throw Error('通信を中止しました');return null;}
+   if([502,503,504].includes(res.status))return null;
+   const data=await res.json();
+   if(signal?.aborted)throw Error('通信を中止しました');
+   // GAS can briefly hold its script lock while synchronizing. Only retry
+   // the read-only capability probe; never retry rejected writes or relax
+   // the mode, generation, or scope checks.
+   if(res.ok&&data?.ok===false&&data.error==='busy'&&attempt<2){
+    await new Promise(resolve=>setTimeout(resolve,350));
+    if(signal?.aborted)throw Error('通信を中止しました');
+    continue;
+   }
+   if(!res.ok||data?.ok!==true||!opaque(data.scope)||!['legacy','unified','frozen'].includes(data.mode)||!(data.mode==='unified'?hex(data.generation):data.generation===null))throw Error('通信方式を確認できません');
+   return data;
+  }
  }
  const data=await query(authority,30000);
  if(!data){
