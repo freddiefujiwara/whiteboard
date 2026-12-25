@@ -13,8 +13,8 @@ const tick=()=>new Promise(r=>setTimeout(r,1));
 async function waitFor(check){for(let i=0;i<1000;i++){if(check())return;await tick();}assert.ok(check());}
 function element(id=''){
  return {id,listeners:{},attributes:{},style:{},children:[],value:'',textContent:'',scrollHeight:42,
-  addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attributes[k]=v;},
-  replaceChildren(...c){this.children=c;},focus(){this.focused=true;},blur(){this.fire('blur');},
+  addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attributes[k]=v;},removeAttribute(k){delete this.attributes[k];},
+  replaceChildren(...c){this.children=c;},focus(opts){this.focused=true;this.focusOptions=opts;},setSelectionRange(a,b){this.selectionRange=[a,b];},blur(){this.fire('blur');},
   remove(){this.removed=true;},fire(k,e={}){return this.listeners[k](e);}};
 }
 function memoryStore(){
@@ -34,7 +34,7 @@ async function setup({store=memoryStore(),linked=true,enabled=true}={}){
  const view={linked,currentId:id,currentBoard:board,liveBoard:board,rev:'10',currentArchiveId:null,realtime:{endpoint:'https://example.invalid/realtime',viewToken:'vt'},historyMode:false};
  let entry={id,rev:'10',board},visible=board,online=false,selection=null,editable=true,notFound=false,pending=false;
  const calls=[],timers=[],window=Object.assign(element(),{BOARD_ENDPOINT:'https://example.invalid/gas',getSelection:()=>selection,confirm:()=>true}),document=Object.assign(element(),{hidden:false,createElement:()=>element()});
- const app={ui,view,env:{crypto:globalThis.crypto},draftStore:store,historyEnabled:enabled,
+ const app={ui,view,env:{crypto:globalThis.crypto},draftStore:store,historyEnabled:enabled,renderer:{setTextEditing(id,resize){calls.push(['editing',id]);resize?.();}},
   io:{window,document,setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:n=>{timers[n-1].cancelled=true;},AbortSignal,fetch:async(url,o)=>{
    const body=JSON.parse(o.body);calls.push([url,body]);
    if(!online)throw Error('offline');
@@ -47,7 +47,7 @@ async function setup({store=memoryStore(),linked=true,enabled=true}={}){
   acceptHistoryEdit:async({entry:next},expected)=>{calls.push(['accepted',next,expected]);view.currentBoard=next.board;view.currentArchiveId=id;await app.draw(next.board,id);},
  };
  installTextEdit(app);await app.previewTextDraft(board,null);
- const tap=(objectId='t')=>{const target=element('wb-text-'+objectId);ui.textLayer.fire('click',{target});return target.children[0];};
+ const tap=(objectId='t',fontSize)=>{const target=element('wb-text-'+objectId);target.firstChild={};target.style.fontSize=fontSize;ui.textLayer.fire('click',{target});return target.children[0];};
  return {app,ui,view,id,board,store,calls,tap,timers,window,document,
   get visible(){return visible;},get entry(){return entry;},
   online:()=>online=true,offline:()=>online=false,select:v=>selection=v,notFound:v=>notFound=v,editable:v=>editable=v,pending:v=>pending=v,
@@ -383,4 +383,45 @@ test('second click/discard during restore does not race, and navigation or anoth
  const g=await deletedDraft();g.store.resume=async()=>false;await g.ui.textRestore.fire('click');assert.equal(g.store.records.size,1);
  const h=await deletedDraft();h.app.historyRequest=async()=>{throw null;};await h.ui.textRestore.fire('click');assert.match(h.ui.textStatus.textContent,/復元未確認/);
  const i=await deletedDraft();i.onRestore(()=>{void i.app.previewTextDraft({...i.board,orientation:'landscape'},'elsewhere');});await i.ui.textRestore.fire('click');await waitFor(()=>i.store.records.size===0);
+});
+
+test('natural inline input mirrors original text size; small text uses 16px input with inverse scale and width',async()=>{
+ const f=await setup();
+ let input=f.tap('t','10px');assert.equal(input.style.fontSize,'16px');assert.equal(input.style.width,'160%');
+ assert.equal(input.style.transform,'translateY(-0.9375px) scale(0.625)');assert.deepEqual(input.focusOptions,{preventScroll:true});
+ assert.deepEqual(input.selectionRange,[base.objects[0].text.length,base.objects[0].text.length]);
+ assert.deepEqual(f.calls.at(-1),['editing','t']);input.blur();assert.deepEqual(f.calls.at(-1),['editing',null]);
+ input=f.tap('t','30px');assert.equal(input.style.fontSize,'30px');assert.equal(input.style.width,'100%');assert.equal(input.style.transform,'translateY(-2.8125px) scale(1)');input.blur();
+ const target=element('wb-text-t');target.firstChild={};f.select({isCollapsed:true,focusNode:target.firstChild,focusOffset:2});
+ f.ui.textLayer.fire('click',{target});assert.deepEqual(target.children[0].selectionRange,[2,2]);target.children[0].blur();
+});
+test('IME composition never accepts Escape or Ctrl+Enter as editor shortcuts; compositionend saves committed multiline text',async()=>{
+ const f=await setup(),input=f.tap();input.fire('compositionstart');input.value='日本語';
+ let prevented=0;const preventDefault=()=>prevented++;
+ input.fire('keydown',{key:'Escape',preventDefault});input.fire('keydown',{key:'Enter',ctrlKey:true,preventDefault});
+ assert.equal(prevented,0);assert.equal(f.store.records.size,0);
+ input.fire('compositionend');input.fire('keydown',{key:'Enter',metaKey:true,isComposing:true,preventDefault});
+ input.fire('keydown',{key:'Escape',keyCode:229,preventDefault});assert.equal(prevented,0);
+ input.value='日本語の確定\n二行目';input.fire('keydown',{key:'Enter',ctrlKey:true,preventDefault});assert.equal(prevented,1);
+ await waitFor(()=>f.store.records.size===1);assert.equal(f.store.records.get(f.id).steps[0].board.objects[0].text,'日本語の確定\n二行目');
+});
+test('blur before compositionend saves final value once, with a bounded fallback; stale timer cannot save a new editor',async()=>{
+ const f=await setup(),input=f.tap();input.fire('compositionstart');input.value='編集中';input.blur();
+ assert.equal(f.store.records.size,0);const timer=f.timers.find(t=>t.ms===100);assert.ok(timer);
+ input.value='確定';input.fire('compositionend');await waitFor(()=>f.store.records.size===1);timer.fn();
+ assert.equal(f.store.records.get(f.id).steps.length,1);assert.equal(f.store.records.get(f.id).steps[0].board.objects[0].text,'確定');
+ const g=await setup(),other=g.tap();other.fire('compositionstart');other.value='入力';other.blur();g.timers.find(t=>t.ms===100).fn();
+ await waitFor(()=>g.store.records.size===1);other.fire('compositionend');assert.equal(g.store.records.get(g.id).steps.length,1);
+});
+
+test('keyboard activation of a focused text opens inline editor, Escape returns focus, typing Enter stays native',async()=>{
+ const f=await setup(),target=element('wb-text-t');let prevented=0;
+ const key=(k,t=target)=>f.ui.textLayer.fire('keydown',{key:k,target:t,preventDefault:()=>prevented++});
+ key('ArrowLeft');key('Enter',element('not-text'));assert.equal(prevented,0);
+ key('Enter');assert.equal(prevented,1);const input=target.children[0];assert.equal(input.focused,true);assert.equal(target.tabIndex,-1);assert.equal(target.attributes.role,undefined);
+ key('Enter',input);assert.equal(prevented,1);
+ key(' ',target);assert.equal(prevented,1); // already open
+ input.fire('keydown',{key:'Escape',preventDefault(){}});assert.equal(target.focused,true);assert.equal(target.tabIndex,0);assert.equal(target.attributes.role,'button');
+ key(' ');assert.equal(prevented,2);target.children[0].blur();
+ key('Enter',{id:undefined});assert.equal(prevented,2);
 });

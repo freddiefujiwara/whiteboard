@@ -229,7 +229,7 @@ const base = `http://127.0.0.1:${server.address().port}/`;
 
 const browser = await chromium.launch();
 async function newPage(viewport = {width: 1280, height: 800}, opts = {}) {
-  const context = await browser.newContext({viewport, userAgent: opts.userAgent});
+  const context = await browser.newContext({viewport, userAgent: opts.userAgent,...(opts.touch?{hasTouch:true,isMobile:true}:{})});
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: base});
   const page = await context.newPage();
   await page.route('https://accounts.google.com/gsi/client', route => route.fulfill({
@@ -853,6 +853,64 @@ try {
       await waitText(other,'保存後の履歴',8000);
       assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
     }finally{archives.delete(id);await first.context.close();await second.context.close();}
+  });
+  await check('直接文字編集: PC/タッチ画面で白いフォームを出さず、文字・背景・倍率を維持',async()=>{
+    const rev=String(Math.max(Date.now(),state.rev+2));
+    const scene={schema:1,demo:true,objects:[
+      {id:'bg',type:'rect',x:0,y:0,w:1200,h:675,color:'#d6f0e6'},
+      text('title',60,100,700,40,'Natural inline text / 自然な文字編集','#bf0000'),
+      text('sub',60,300,900,28,'周囲の文字は変えません','#0000bf'),
+    ]};
+    // Each browser visits its own synthetic ID; cancelling or saving does
+    // not depend on unrelated fixtures or the current live board.
+    for(const [name,viewport,touch] of [['pc',{width:1280,height:800},false],['touch',{width:390,height:844},true]]){
+      const fixture=structuredClone(scene);fixture.objects[1].text+=' '+name;
+      const id=await historyId(fixture);archives.set(id,{id,rev,board:fixture});
+      const {context,page:p}=await newPage(viewport,{touch,realSse:true});
+      const pixels=()=>p.evaluate(()=>{
+        const c=document.querySelector('canvas'),data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+        let red=0,blue=0,green=0;
+        for(let i=0;i<data.length;i+=4){
+          const [r,g,b]=[data[i],data[i+1],data[i+2]];
+          if(r>140&&g<65&&b<65)red++;
+          if(b>140&&r<65&&g<65)blue++;
+          if(r===214&&g===240&&b===230)green++;
+        }
+        return {red,blue,green};
+      });
+      try{
+        await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,fixture.objects[1].text);
+        const target=p.locator('#wb-text-title'),input=p.locator('.wb-inline-input');
+        const originalBox=await target.boundingBox(),originalPixels=await pixels();
+        const originalScale=await p.evaluate(()=>visualViewport.scale);
+        assert.ok(originalPixels.red>10&&originalPixels.blue>10&&originalPixels.green>100);
+        if(process.env.WHITEBOARD_INLINE_SCREENSHOT)await p.screenshot({path:process.env.WHITEBOARD_INLINE_SCREENSHOT+'-'+name+'-before.png'});
+        if(touch)await target.tap();else await target.click();
+        await input.waitFor({state:'visible'});
+        const style=await input.evaluate(el=>{
+          const c=getComputedStyle(el),parent=getComputedStyle(el.parentElement),box=el.getBoundingClientRect();
+          return {background:c.backgroundColor,outline:c.outlineStyle,border:c.borderTopWidth,shadow:c.boxShadow,color:c.color,font:c.fontFamily,weight:c.fontWeight,fontSize:parseFloat(c.fontSize),parentFont:parseFloat(parent.fontSize),scale:new DOMMatrixReadOnly(c.transform).a,x:box.x,y:box.y,width:box.width,active:document.activeElement===el,maxLength:el.maxLength};
+        });
+        assert.equal(style.background,'rgba(0, 0, 0, 0)');assert.equal(style.outline,'none');assert.equal(style.border,'0px');assert.equal(style.shadow,'none');
+        assert.equal(style.color,'rgb(191, 0, 0)');assert.match(style.font,/Arial/);assert.equal(style.weight,'600');assert.equal(style.active,true);assert.equal(style.maxLength,200);
+        assert.ok(style.fontSize>=16);assert.ok(Math.abs(style.fontSize*style.scale-style.parentFont)<.1);
+        assert.ok(Math.abs(style.x-originalBox.x)<1&&Math.abs(style.y-originalBox.y+style.parentFont*0.09375)<1&&Math.abs(style.width-originalBox.width)<1);
+        const editingPixels=await pixels();assert.equal(editingPixels.red,0);assert.equal(editingPixels.blue,originalPixels.blue);assert.ok(editingPixels.green>=originalPixels.green);
+        assert.equal(await p.evaluate(()=>visualViewport.scale),originalScale);
+        if(process.env.WHITEBOARD_INLINE_SCREENSHOT)await p.screenshot({path:process.env.WHITEBOARD_INLINE_SCREENSHOT+'-'+name+'-editing.png',caret:'initial'});
+        await input.dispatchEvent('compositionstart');await input.press('Escape');assert.equal(await input.count(),1);await input.dispatchEvent('compositionend');
+        if(!touch){
+          await input.press('Escape');await waitText(p,fixture.objects[1].text);assert.equal((await pixels()).red,originalPixels.red);
+          await target.focus();await target.press('Enter');
+        }
+        await input.fill('日本語を自然に編集\n二行目');
+        assert.ok(await input.evaluate(el=>el.scrollHeight>=2*parseFloat(getComputedStyle(el).lineHeight)-1));
+        await p.locator('#status').click();await waitText(p,'日本語を自然に編集\n二行目');
+        await p.waitForFunction(()=>document.querySelector('#text-sync')?.hidden);
+        assert.equal(archives.get(id).board.objects[1].text,'日本語を自然に編集\n二行目');
+        assert.equal(archives.get(id).board.objects[2].text,fixture.objects[2].text);
+      }finally{await context.close();archives.delete(id);}
+    }
   });
   await check('直接文字編集: タップとフォーカス解除だけで同じ履歴URLに保存',async()=>{
     const old=board(1,'直接編集前の履歴'),id=await historyId(old),rev=String(state.rev-1),live=state.board,liveRev=state.rev;
