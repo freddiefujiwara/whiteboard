@@ -37,21 +37,15 @@ export function showHistoryArrows(prev,next,entries,index){
 
 // Live is already known by the realtime server; other entries must have a
 // verified shared archive ID rather than just a locally computed content ID.
-export function sharedHistoryTargets(entries,index,liveEntry,liveId,retainedIds){
- const target=index2=>{
-  const entry=entries[index2];
-  if(entry===liveEntry&&liveId)return liveId;
-  return entry?.remoteId&&(!retainedIds||retainedIds.has(entry.remoteId))?entry.remoteId:null;
- };
- const pick=delta=>{
-  if(index<0)return null;
-  for(let i=index+delta;i>=0&&i<entries.length;i+=delta){
-   const id=target(i);
-   if(typeof id==='string'&&/^[a-f0-9]{64}$/.test(id))return id;
-  }
-  return null;
- };
- return {prev:pick(1),next:pick(-1)};
+export function sharedHistoryChoices(entries,liveEntry,liveId,retainedIds){
+ const seen=new Set(),choices=[];
+ for(const entry of entries){
+  const id=entry===liveEntry&&liveId?liveId:retainedIds?.has(entry.remoteId)?entry.remoteId:null;
+  if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id)||seen.has(id)||!entry.board)continue;
+  seen.add(id);choices.push({id,contentId:entry.contentId??id,board:entry.board});
+  if(choices.length===20)break;
+ }
+ return choices;
 }
 
 // Check whether the real painted rectangle has a touch-size left/right gutter.

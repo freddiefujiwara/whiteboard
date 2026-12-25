@@ -564,11 +564,11 @@ try {
         await page.waitForFunction(()=>document.querySelector('#history-prev').parentElement.id==='local-history-footer');
         const controls=await page.evaluate(()=>{
           const bounds=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,touch:getComputedStyle(e).touchAction};};
-          return {ppt:bounds('pptx-save'),prev:bounds('history-prev'),next:bounds('history-next'),sharedPrev:bounds('shared-history-prev'),sharedNext:bounds('shared-history-next'),viewport:innerWidth,boardTouch:getComputedStyle(document.getElementById('stage')).touchAction};
+          return {ppt:bounds('pptx-save'),prev:bounds('history-prev'),next:bounds('history-next'),sharedPicker:bounds('shared-picker'),viewport:innerWidth,boardTouch:getComputedStyle(document.getElementById('stage')).touchAction};
         });
         assert.ok(controls.ppt.bottom<controls.prev.top-8,'PPT is separated vertically from local history controls');
-        assert.ok(controls.ppt.right<controls.sharedPrev.left,'PPT is separated horizontally from shared history controls');
-        assert.ok(controls.sharedNext.right<=controls.viewport,'shared arrows stay within header');
+        assert.ok(controls.ppt.right<controls.sharedPicker.left,'PPT is separated horizontally from shared history controls');
+        assert.ok(controls.sharedPicker.right<=controls.viewport,'shared picker stays within header');
         assert.ok(controls.prev.width>=38&&controls.next.width>=38);
         assert.ok(controls.prev.height>=34&&controls.next.height>=34);
         assert.equal(controls.prev.touch,'manipulation');assert.equal(controls.next.touch,'manipulation');
@@ -745,13 +745,17 @@ try {
       assert.equal(sessions.has(proof),false);
     }finally{await context.close();}
   });
-  await check('ID指定: 2画面のSSE切替と最新板の不変、再接続は最新を表示',async()=>{
-    const revision=Math.max(Date.now(),state.rev+2);
-    const live=board(revision,'とても新しい図'),old=board(revision-1,'指定された図');
-    const id=await historyId(old);archives.set(id,{id,rev:String(revision-1),board:old});
+  await check('共有サムネイル: 2画面で7件飛び、スクロール・取消・最新板不変・端末移動',async()=>{
+    const revision=Math.max(Date.now(),state.rev+12,...[...archives.values()].map(e=>Number(e.rev)+12));
+    const live=board(revision,'とても新しい図'),liveId=await historyId(live),older=[];
+    for(let i=1;i<=8;i++){
+      const scene=board(revision-i,'共有履歴 '+i),id=await historyId(scene);older.push({id,scene});
+      archives.set(id,{id,rev:String(revision-i),board:scene});
+    }
+    const target=older[6];
     state.rev=revision;state.board=live;
-    const makeScreen=()=>newPage({width:1200,height:650},{realSse:true});
-    const first=await makeScreen(),second=await makeScreen();
+    const makeScreen=viewport=>newPage(viewport,{realSse:true});
+    const first=await makeScreen({width:1200,height:650}),second=await makeScreen({width:390,height:844});
     try{
       for(const screen of [first,second]){
         await screen.page.goto(base+'#magic=dummy-magic-token');await waitText(screen.page,'とても新しい図');
@@ -759,28 +763,44 @@ try {
       const deadline=Date.now()+5000;while(displayClients.size!==2&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));
       assert.equal(displayClients.size,2);
       const initialCursor=displayCursor;
-      await first.page.waitForFunction(()=>!document.querySelector('#shared-history-prev').disabled);
-      await first.page.click('#shared-history-prev');
+      await first.page.waitForFunction(()=>!document.querySelector('#shared-picker').disabled);
+      await first.page.click('#shared-picker');
+      await first.page.locator('.shared-choice[data-id="'+target.id+'"]').waitFor();
+      const order=await first.page.locator('.shared-choice').evaluateAll(nodes=>nodes.map(x=>x.dataset.id));
+      assert.deepEqual(order.slice(0,9),[liveId,...older.map(e=>e.id)]);assert.ok(order.length<=20);
+      assert.equal(await first.page.locator('.shared-choice').first().getAttribute('aria-current'),'true');
+      assert.match(await first.page.locator('.shared-choice').first().locator('svg').textContent(),/とても新しい図/);
+      assert.equal(displayCursor,initialCursor);
+      const scroll=await first.page.locator('#shared-list').evaluate(e=>({height:e.clientHeight,content:e.scrollHeight}));
+      assert.ok(scroll.content>scroll.height);assert.ok(scroll.height<=420);
+      if(process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR)await first.page.screenshot({path:process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR+'/picker-desktop.png'});
+      await first.page.keyboard.press('Escape');assert.equal(await first.page.locator('#shared-panel').isHidden(),true);
+      assert.equal(displayCursor,initialCursor);
+      await first.page.click('#shared-picker');await first.page.locator('.shared-choice[data-id="'+target.id+'"]').click();
       for(const screen of [first,second]){
-        await waitText(screen.page,'指定された図');
-        assert.equal(new URL(screen.page.url()).pathname,'/whiteboard/'+id);
+        await waitText(screen.page,'共有履歴 7');
+        assert.equal(new URL(screen.page.url()).pathname,'/whiteboard/'+target.id);
         await statusIs(screen.page,'履歴表示中');
       }
       assert.equal(displayCursor,initialCursor+1);
       assert.equal(state.rev,revision);assert.deepEqual(state.board,live);assert.equal(state.counts.writes,0);
-      const fresh=await makeScreen();
+      const fresh=await makeScreen({width:1200,height:650});
       try{await fresh.page.goto(base+'#magic=dummy-magic-token');await waitText(fresh.page,'とても新しい図');}
       finally{await fresh.context.close();}
       await first.page.waitForFunction(()=>document.querySelector('#history-next').parentElement.id==='stage');
-      await first.page.click('#history-next');await waitText(first.page,'とても新しい図');
-      assert.equal(await firstText(second.page),'指定された図');
-      assert.equal(displayCursor,initialCursor+1);
-      await second.page.click('#shared-history-next');
-      await waitText(second.page,'とても新しい図');
-      assert.equal(await firstText(first.page),'とても新しい図');
+      await first.page.click('#history-next');await waitText(first.page,'共有履歴 6');
+      assert.equal(await firstText(second.page),'共有履歴 7');assert.equal(displayCursor,initialCursor+1);
+      await second.page.click('#shared-picker');
+      await second.page.locator('.shared-choice[data-id="'+target.id+'"]').waitFor();
+      assert.equal(await second.page.locator('.shared-choice[data-id="'+target.id+'"]').getAttribute('aria-current'),'true');
+      const mobile=await second.page.locator('#shared-panel').boundingBox();assert.ok(mobile.x>=0&&mobile.x+mobile.width<=390);
+      if(process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR)await second.page.screenshot({path:process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR+'/picker-mobile.png'});
+      await second.page.locator('#shared-close').click();assert.equal(displayCursor,initialCursor+1);
+      await second.page.click('#shared-picker');await second.page.locator('.shared-choice[data-id="'+liveId+'"]').click();
+      await waitText(second.page,'とても新しい図');await waitText(first.page,'とても新しい図');
       assert.equal(displayCursor,initialCursor+2);
       await first.page.context().setOffline(true);
-      await first.page.waitForFunction(()=>document.querySelector('#shared-history-prev').disabled);
+      await first.page.waitForFunction(()=>document.querySelector('#shared-picker').disabled);
       assert.equal(await first.page.locator('#history-prev').isEnabled(),true);
       await first.page.context().setOffline(false);
     }finally{await first.context.close();await second.context.close();}

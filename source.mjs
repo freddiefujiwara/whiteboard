@@ -30,7 +30,7 @@ function createViewState(route){
   // The figure on screen. historyMode is true while it is not the live board.
   currentBoard:null,currentId:null,currentArchiveId:null,historyMode:Boolean(route.id),
   // The local timeline behind the ◀ ▶ arrows.
-  entries:[],index:-1,sharedTargets:{prev:null,next:null},sharedArchiveIds:new Set(),sharing:false,
+  entries:[],index:-1,sharedChoices:[],sharedArchiveIds:new Set(),sharing:false,
   // Realtime connection: polls after the most recently accepted revision.
   realtime:null,linked:false,sseHealthy:false,last:0,inFlight:0,errors:0,timer:undefined,
   // Screen flags.
@@ -45,7 +45,7 @@ function bindElements(document){
   displayLink:el('display-link'),postLink:el('post-link'),magicLink:el('magic-link'),
   editLink:el('edit-link'),deleteButton:el('delete-board'),
   textSync:el('text-sync'),textStatus:el('text-sync-status'),textDiscard:el('text-draft-discard'),textRestore:el('text-draft-restore'),
-  prev:el('history-prev'),next:el('history-next'),sharedPrev:el('shared-history-prev'),sharedNext:el('shared-history-next'),localFooter:el('local-history-footer'),
+  prev:el('history-prev'),next:el('history-next'),sharedPicker:el('shared-picker'),sharedPanel:el('shared-panel'),sharedList:el('shared-list'),sharedClose:el('shared-close'),localFooter:el('local-history-footer'),
   login:el('login'),logout:el('logout'),pptxSave:el('pptx-save'),
   keepAwake:el('keep-awake'),update:el('update-board'),
  };

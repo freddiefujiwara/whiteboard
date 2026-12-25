@@ -1,26 +1,10 @@
-import {boardDimensions} from './board-size.mjs';
 import {validatePost,request,publish,insertHistory,updateHistory,readHistory} from './post-transport.mjs';
 import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 import {createGoogleLogin} from './screen-login.mjs';
 import {createHistoryStore} from './history.mjs';
 import {findLocalHistory,historyId,isHistoryId,checkedSnapshot} from './history-sync.mjs';
-export function renderPreview(doc,holder,board){
- const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
- const {width,height}=boardDimensions(board);
- const svg=el('svg',{viewBox:'0 0 '+width+' '+height,width,height,role:'img','aria-label':'ホワイトボードプレビュー'});
- for(const o of board.objects){
-  let v;
-  if(o.type==='rect')v=el('rect',{x:o.x,y:o.y,width:o.w,height:o.h,rx:14,fill:o.color});
-  else if(o.type==='line')v=el('line',{x1:o.x,y1:o.y,x2:o.x+o.w,y2:o.y+o.h,stroke:o.color,'stroke-width':4});
-  else if(o.type==='image')v=el('image',{x:o.x,y:o.y,width:o.w,height:o.h,href:o.src});
-  else {
-   v=el('foreignObject',{x:o.x,y:o.y,width:o.w,height:Math.max(o.h*8,height-o.y)});
-   const text=doc.createElement('div');text.style.fontSize=o.h+'px';text.style.fontWeight='600';text.style.fontFamily='Arial,sans-serif';text.style.color=o.color;text.style.whiteSpace='pre-wrap';text.style.overflowWrap='break-word';text.textContent=o.text;v.append(text);
-  }
-  svg.append(v);
- }
- holder.replaceChildren(svg);
-}
+import {renderPreview} from './board-preview.mjs';
+export {renderPreview} from './board-preview.mjs';
 export function createPostApp(env){
  const {document:d,window:w,location,history,fetch,AbortSignal,crypto,setTimeout}=env;
  const get=id=>d.getElementById(id),input=get('json'),status=get('status'),button=get('post-button'),preview=get('preview'),login=get('login'),logout=get('logout'),insertBox=get('insert-history'),saveButton=get('save-history'),savePanel=get('history-save-panel');

@@ -1,6 +1,7 @@
 import {historyId,syncHistoryRound,boardRoute,entryId,editedEntryId} from './history-sync.mjs';
 import {detachedFrom,STATUS,viewStatus,hasLocalGutters} from './viewer-history.mjs';
 import {request} from './post-transport.mjs';
+import {installSharedPicker} from './shared-picker.mjs';
 
 // Drawing a figure and keeping its ID, URL and edit link in step with it.
 export function installDisplay(app){
@@ -8,7 +9,7 @@ export function installDisplay(app){
  app.setStatus=text=>{ui.status.textContent=text;};
  app.showViewStatus=()=>app.setStatus(viewStatus(view.historyMode));
  app.setCurrentId=id=>{
-  view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;
+  view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;app.refreshSharedPicker?.();
   ui.editLink.href=address.page('post/'+(id??'')).href;
  };
  function updateLink(board,archiveId){
@@ -46,7 +47,7 @@ export function installDisplay(app){
 }
 
 // The margin/footer controls and browser back/forward remain local; the
-// labeled header arrows dispatch one authenticated shared display command.
+// header picker dispatches one authenticated shared display command.
 export function installNavigation(app){
  const {env,io,ui,view,address}=app;
  app.navigateHistory=delta=>app.enqueue(async()=>{
@@ -105,31 +106,7 @@ export function installNavigation(app){
   }
  };
  app.renderer.setNavigationLayout(layout=>{geometry=layout;app.refreshLocalLayout();});
- const online=()=>view.linked&&view.realtime?.endpoint&&view.rev&&!view.fallbackPreview
-  &&!view.errors&&(env.navigator??io.window.navigator)?.onLine!==false&&!view.sharing&&!view.deleting;
- app.refreshSharedArrows=()=>{
-  const ready=online();
-  ui.sharedPrev.disabled=!ready||!view.sharedTargets.prev;
-  ui.sharedNext.disabled=!ready||!view.sharedTargets.next;
- };
- app.navigateSharedHistory=async delta=>{
-  if(!online())return;
-  const id=view.sharedTargets[delta>0?'prev':'next'];
-  if(!id)return;
-  const session=view.realtime;
-  view.sharing=true;app.refreshSharedArrows();
-  try{
-   const result=await request(io.fetch,io.AbortSignal,session.endpoint,{action:'show_history',token:session.viewToken,id},7000);
-   if(result.id!==id||!Number.isSafeInteger(result.cursor))throw Error();
-   if(view.linked&&view.realtime===session)await app.applyDisplay({id,cursor:result.cursor});
-  }catch{if(view.linked&&view.realtime===session)app.setStatus('共有表示の切替を確認できません');}
-  finally{view.sharing=false;app.refreshSharedArrows();}
- };
- ui.sharedPrev.addEventListener('click',()=>app.navigateSharedHistory(1));
- ui.sharedNext.addEventListener('click',()=>app.navigateSharedHistory(-1));
- io.window.addEventListener('offline',app.refreshSharedArrows);
- io.window.addEventListener('online',app.refreshSharedArrows);
- app.refreshSharedArrows();
+ installSharedPicker(app);
  ui.prev.addEventListener('click',()=>app.navigateHistory(1));
  ui.next.addEventListener('click',()=>app.navigateHistory(-1));
  io.window.addEventListener('popstate',()=>app.enqueue(onPopState));
@@ -150,7 +127,7 @@ export function installDelete(app){
   const id=view.currentId;
   if(!id||!view.linked||!app.historyEnabled||view.deleting)return;
   if(!io.window.confirm('表示中の図を共有履歴から削除しますか？ 最新の図なら一つ前の図を最新にします。'))return;
-  view.deleting=true;ui.deleteButton.disabled=true;
+  view.deleting=true;ui.deleteButton.disabled=true;app.refreshSharedPicker?.();
   app.setStatus('削除中');
   try{
    await app.enqueue(async()=>{
@@ -175,7 +152,7 @@ export function installDelete(app){
     await app.refreshArrows();app.setStatus('削除しました');
    });
   }catch(e){app.setStatus(e.message||'削除できませんでした');}
-  finally{view.deleting=false;ui.deleteButton.disabled=!view.currentId;}
+  finally{view.deleting=false;ui.deleteButton.disabled=!view.currentId;app.refreshSharedPicker?.();}
  }
  ui.deleteButton.addEventListener('click',deleteCurrent);
 }

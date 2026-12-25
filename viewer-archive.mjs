@@ -1,6 +1,6 @@
 import {makeEntry} from './history.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,checkedSnapshot,snapshotRecord,editedEntryId} from './history-sync.mjs';
-import {historyTimeline,sameBoard,showHistoryArrows,sharedHistoryTargets,STATUS} from './viewer-history.mjs';
+import {historyTimeline,sameBoard,showHistoryArrows,sharedHistoryChoices,STATUS} from './viewer-history.mjs';
 import {reconcileFallback,readHistory} from './post-transport.mjs';
 import {jsonPost} from './transport.mjs';
 import {realtimeUrl,readView} from './viewer-live.mjs';
@@ -23,14 +23,21 @@ export function installLocalHistory(app){
  app.refreshArrows=async()=>{
   const stored=store?await store.list().catch(()=>[]):[];
   const board=view.liveBoard,liveId=board&&stored.some(e=>e.contentId)?await historyId(board).catch(()=>null):null;
-  const {entries,index,liveEntry}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId,view.liveBoard===board?liveId:null);
+  const knownLiveId=view.liveBoard===board?liveId:null;
+  const {entries,index,liveEntry}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId,knownLiveId);
   view.entries=entries;view.index=index;view.liveEntry=liveEntry;
   showHistoryArrows(ui.prev,ui.next,entries,index);
-  view.sharedTargets=sharedHistoryTargets(entries,index,liveEntry,view.liveBoard===board?liveId:null,view.sharedArchiveIds);
-  app.refreshSharedArrows?.();
-  if(!liveId&&board&&app.historyEnabled&&view.liveBoard===board&&index>0){
-   const id=await historyId(board,app.env.crypto).catch(()=>null);
-   if(view.entries===entries&&view.liveBoard===board){view.sharedTargets=sharedHistoryTargets(entries,index,liveEntry,id,view.sharedArchiveIds);app.refreshSharedArrows?.();}
+  view.sharedChoices=sharedHistoryChoices(entries,liveEntry,knownLiveId,view.sharedArchiveIds);
+  app.refreshSharedPicker?.();
+  // Resolve the current raw live ID without delaying the local controls.
+  // A newer draw invalidates this asynchronous thumbnail candidate.
+  if(!liveId&&board&&app.historyEnabled&&view.liveBoard===board){
+   void historyId(board,app.env.crypto).catch(()=>null).then(id=>{
+    if(view.entries===entries&&view.liveBoard===board){
+     view.sharedChoices=sharedHistoryChoices(entries,liveEntry,id,view.sharedArchiveIds);
+     app.refreshSharedPicker?.();
+    }
+   });
   }
  };
 }
