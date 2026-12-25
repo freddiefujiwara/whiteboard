@@ -27,6 +27,22 @@ jobs:
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
       run: npm run build
+    # The realtime endpoint issued by staging is production. Exercise the
+    # actual distributor only on loopback with a synthetic archive instead.
+    - name: Checkout pinned distributor for isolated CIT
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/dotfiles
+        ref: 8df1e7cba4822e11827dc5469a34b1eefe3dc30d
+        path: .cit-distributor
+        sparse-checkout: |
+          .bin/whiteboard-server.mjs
+          .bin/whiteboard-history-queue.mjs
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Loopback CIT against actual pinned distributor (synthetic GAS only)
+      timeout-minutes: 3
+      run: npm run test:realtime-cit
     - name: Build staging variant into dist/staging
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
