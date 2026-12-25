@@ -51,6 +51,7 @@ export function installSharedPicker(app){
   const session=view.realtime;
   close();view.sharing=true;app.refreshSharedPicker();
   try{
+   if(app.sharedShow){await app.sharedShow(id);return;}
    const result=await request(io.fetch,io.AbortSignal,session.endpoint,{action:'show_history',token:session.viewToken,id},7000);
    if(result.id!==id||!Number.isSafeInteger(result.cursor))throw Error();
    if(view.linked&&view.realtime===session)await app.applyDisplay({id,cursor:result.cursor});

@@ -71,9 +71,22 @@ magicトークンはActions Secret（WHITEBOARD_STAGING_MAGIC_TOKEN）から渡�
 
 履歴編集対応版のステージングGASと、履歴20枠のうち空き2枠が必要です。既存履歴を追い出す恐れがある場合は書き込み前に停止します。テスト終了時は元のステージングボードへ復元し、今回の合成データの履歴だけ削除します。既存の履歴は削除しません。通信結果不明の書き込みは再送せず、ライブ復元時は現在のrevで競合を検出します。CIではステージングデプロイ後にだけ実行します。21枚目を本物のステージング履歴に書くと既存図を追い出す可能性があるため、履歴上限は20件の照合と21件の読取要求拒否、既存IDの保持で検証し、21枚目の書込みは行いません。
 
+
+### 統一履歴の独立ブラウザCIT（通常CI）
+
+既存の `npm run test:unified-production-cit` は dotfiles #75 と whiteboard-gas #41 の固定ソースで、通常画面と世代付き統一履歴の基本連携を検証します。この試験は維持します。
+
+別の `npm run test:unified-witness-cit` は dotfiles #76（`aa14ad40b233ee563fddbf4d1532555677e4e2ca`）、whiteboard-gas #42（`70f901aa673e328b0b76e8f2e12421263bb2a22c`）の実ソース14ファイルを個別の sparse checkout から読み、各SHA-256一致後だけ起動します。通常のCIビルドを使い、配信・GAS VM・独立した永続証明局の3者をloopback内で接続します。2ブラウザで通常投稿、同一ID編集、共有/端末内移動、PPT、最後の削除、配信停止時のGAS保留（投稿・編集・削除各1件）、再起動後の順序付き再処理と証明済み確定を確認します。応答喪失とプロセス再起動も含みます。秘密鍵は試験中に生成し、GASは合成Drive等のみ、ブラウザは他のオリジンを遮断します。本番・共有ステージング・本物の認証情報やデータは使用しません。このCITは本番移行許可や本番での動作確認に代わるものではありません。
+
+ローカル実行（対応する固定checkoutと通常ビルドの絶対パスを指定、Chromium導入済みとする）:
+
+```sh
+WHITEBOARD_WITNESS_DOTFILES_CHECKOUT=/path/to/dotfiles WHITEBOARD_WITNESS_GAS_CHECKOUT=/path/to/whiteboard-gas UNIFIED_PRODUCTION_FRONTEND_OUT=/path/to/whiteboard/dist npm run test:unified-witness-cit
+```
+
 ### 独立リアルタイムCIT（通常CI）
 
-`npm run test:realtime-cit` はWhiteboardの実ブラウザと実配信サーバーをloopback内で接続します。dotfiles #64のマージコミット `8df1e7cba4822e11827dc5469a34b1eefe3dc30d` の配信サーバー・キュー2ファイルだけを固定checkoutし、実行前にSHA-256を照合します。GASは合成データのみのローカル代替で、テスト用HOME・鍵・一時ポートを使い、本番や共有ステージングに接続しません（配信サーバーは固定8911のため使用中なら中断）。
+`npm run test:realtime-cit` はWhiteboardの実ブラウザと実配信サーバーをloopback内で接続します。dotfiles #76のマージコミット `aa14ad40b233ee563fddbf4d1532555677e4e2ca` の配信サーバー・キュー・通信契約3ファイルだけを固定checkoutし、実行前にSHA-256を照合します。GASは合成データのみのローカル代替で、共通識別子によるlegacy通信確認を含め、テスト用HOME・鍵・一時ポートを使い、本番や共有ステージングに接続しません（配信サーバーは固定8911のため使用中なら中断）。
 
 2画面でポーリングを止めてSSEだけの描画を確認し、一画面のSSE接続を切断してキャッシュ保持・ポーリング回復・SSE再接続を検証します。実配信サーバーの同一投稿再送でrevが変わらないこと、履歴保存先の応答を止めてもSSEが先に届き、復帰後に履歴が保存され、ライブ版が変わらないことも確認します。ログの時間はローカル試験上の観測値で、本番遅延の測定値ではありません。実ステージングGASの10系統と独立リアルタイムCITの1系統は別の検証経路です。
 
@@ -115,7 +128,7 @@ magicトークンはActions Secret（WHITEBOARD_STAGING_MAGIC_TOKEN）から渡�
 
 ```sh
 npm run build
-# 実装に対応する dotfiles と whiteboard-gas のローカルチェックアウトを明示
+# dotfiles #76 (aa14ad40...) と whiteboard-gas #42 (70f901aa...) のチェックアウトを明示
 WHITEBOARD_DISTRIBUTOR_CHECKOUT=/path/to/dotfiles WHITEBOARD_GAS_CHECKOUT=/path/to/whiteboard-gas node e2e/live-admission-cit.mjs
 ```
 

@@ -205,3 +205,241 @@ test('save same URL uses direct GAS backup after unavailable realtime response',
  assert.equal(a.els.status.textContent,'同じURLで履歴を保存しました');assert.equal(updates,2);
  assert.deepEqual(a.calls.at(-1),a.calls.at(-2));
 });
+
+// Normal post/editor entry points, not the dedicated staging screen.
+test('production journal publishes and edits same stable URL with one exact operation and no legacy write',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {historyId}=await import('../history-sync.mjs');
+ const {createHash}=await import('node:crypto');
+ const generation='a'.repeat(64),scope='b'.repeat(64),token='v'.repeat(40);
+ let seq=0,digest='c'.repeat(64),rows=[];
+ const operations=[];
+ const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ async function reply(body){
+  if(body.action==='transport_mode')return {ok:true,mode:'unified',generation,scope};
+  assert.equal(body.generation,generation);
+  if(body.action==='journal_read_view'){const last=rows.at(-1);return {ok:true,unified:true,generation,seq,digest,records:rows,latestId:last?.id??null,id:last?.id??null,contentId:last?.contentId??null,board:last?.board??null,displayCursor:0};}
+  if(body.action==='history_get')return {ok:true,generation,seq,digest,entry:rows.find(r=>r.id===body.id)};
+  if(body.action==='journal_apply'){
+   const op=body.op;assert.equal(op.expectedSeq,seq);assert.equal(op.expectedDigest,digest);operations.push(op);
+   const contentId=await historyId(op.board);
+   if(op.type==='publish')rows=[...rows,{id:op.id,version:1,order:rows.length+1,contentId,board:op.board}];
+   else if(op.type==='edit'){const old=rows.find(r=>r.id===op.id);assert.equal(op.expectedVersion,old.version);rows=rows.map(r=>r.id===op.id?{...r,version:r.version+1,contentId,board:op.board}:r);}
+   else throw Error('unexpected operation');
+   seq++;digest=hash({seq,rows});
+   const receipt={opId:op.opId,id:op.id,seq,fingerprint:hash(stable(op)),evictedId:op.evictId??null};
+   return {ok:true,generation,seq,digest,committedDigest:digest,receipt};
+  }
+  throw Error('legacy call '+body.action);
+ }
+ function setup(settings={}){
+  const f=env({...settings,crypto:globalThis.crypto,reply,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token}),...settings.storage}});
+  f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;
+  f.e.window.navigator={locks:{request:async(key,opts,fn)=>fn({name:key})}};
+  f.e.localStorage.getItem=k=>f.store.get(k)??null;
+  return f;
+ }
+ const a=setup();createPostApp(a.e);
+ a.els.json.value=JSON.stringify(board);a.els.json.listeners.input();
+ for(let i=0;i<50&&a.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(a.els['post-button'].disabled,false);
+ await a.els['post-button'].listeners.click();
+ assert.equal(operations.length,1);assert.equal(operations[0].type,'publish');const id=operations[0].id;
+ assert.equal(a.cap.replaced,'/whiteboard/post/'+id);assert.notEqual(id,await historyId(board));
+ assert.ok(![...a.store.keys()].some(k=>k.startsWith('wb-unified:')));
+ const b=setup({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,storage:Object.fromEntries(a.store)});
+ createPostApp(b.e);await waitForEditor(b.els);assert.equal(b.els['save-history'].disabled,false);
+ const edited={...board,objects:board.objects.map(o=>o.id==='d'?{...o,text:'changed'}:o)};
+ b.els.json.value=JSON.stringify(edited);b.els.json.listeners.input();
+ await b.els['save-history'].listeners.click();
+ assert.equal(operations.length,2);assert.equal(operations[1].type,'edit');assert.equal(operations[1].id,id);assert.equal(rows.length,1);assert.equal(rows[0].version,2);
+ assert.equal(rows[0].board.objects[3].text,'changed');
+ assert.ok([...a.calls,...b.calls].every(x=>['transport_mode','journal_read_view','journal_apply','history_get'].includes(x.action)));
+});
+
+test('production legacy post requires both mode proofs and uses old publish only after authorization',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const scope='c'.repeat(64),token='v'.repeat(40);
+ const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})},reply:j=>j.action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1'}});
+ f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+ createPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
+ for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+ await f.els['post-button'].listeners.click();assert.deepEqual(f.calls.map(j=>j.action),['transport_mode','transport_mode','publish_view']);
+ assert.match(f.els.status.textContent,/通常配信/);
+});
+test('production post retries exact held operation, refuses conflicts, observes cross-tab pending and closes on pagehide',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {historyId}=await import('../history-sync.mjs');
+ const {createHash}=await import('node:crypto');
+ const generation='a'.repeat(64),scope='b'.repeat(64),token='v'.repeat(40),digest='d'.repeat(64);
+ let policy='writer stopped',seq=0,rows=[],retryDigest=digest;const ops=[];
+ const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})},reply:async j=>{
+  if(j.action==='transport_mode')return {ok:true,mode:'unified',generation,scope};
+  if(j.action==='journal_read_view'){const last=rows.at(-1);return {ok:true,unified:true,generation,seq,digest:retryDigest,records:rows,latestId:last?.id??null,id:last?.id??null,contentId:last?.contentId??null,board:last?.board??null,displayCursor:0};}
+  if(j.action==='journal_apply'){ops.push(j.op);if(policy==='invalid receipt')return {ok:true,generation,seq:1,digest,committedDigest:digest,receipt:{}};if(policy)return {ok:false,error:policy};
+   const op=j.op,contentId=await historyId(op.board);rows=[{id:op.id,version:1,order:1,contentId,board:op.board}];seq++;retryDigest=hash(rows);
+   return {ok:true,generation,seq,digest:retryDigest,committedDigest:retryDigest,receipt:{opId:op.opId,id:op.id,seq,fingerprint:hash(stable(op)),evictedId:null}};
+  }
+  throw Error('unexpected '+j.action);
+ }});
+ f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;f.e.window.navigator={locks:{request:async(k,o,fn)=>fn({name:k})}};
+ const app=createPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
+ for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+ await f.els['journal-post-retry'].listeners.click();assert.equal(ops.length,0);
+ await f.els['post-button'].listeners.click();assert.equal(ops.length,1);assert.equal(f.els['post-button'].disabled,true);assert.equal(f.els['journal-post-retry'].hidden,false);
+ policy='invalid receipt';await f.els['journal-post-retry'].listeners.click();assert.match(f.els.status.textContent,/未確認/);assert.equal(ops.length,2);
+ policy=null;await f.els['journal-post-retry'].listeners.click();assert.equal(ops.length,3);assert.deepEqual(ops[0],ops[1]);assert.deepEqual(ops[1],ops[2]);assert.equal(f.els['journal-post-retry'].hidden,true);
+ policy='snapshot conflict';await f.els['post-button'].listeners.click();assert.equal(ops.length,4);
+ await f.els['journal-post-retry'].listeners.click();assert.equal(ops.length,4);
+ const pendingKey=[...f.store.keys()].find(k=>k.startsWith('wb-unified:'));assert.ok(pendingKey);f.e.window.listeners.storage({key:pendingKey});
+ f.store.set(pendingKey,'corrupt');f.e.window.listeners.storage({key:pendingKey});assert.equal(f.els['post-button'].disabled,true);
+ f.e.window.listeners.pagehide();assert.equal(app.canReload(),false);await f.els['post-button'].listeners.click();assert.equal(ops.length,4);
+});
+
+
+test('production post rejects unknown proof and late login result; failed migration index is read-only',async()=>{
+ const token='v'.repeat(40),generation='a'.repeat(64),scope='b'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
+ f.e.negotiateTransport=async()=>({mode:'unexpected'});f.e.AbortSignal=globalThis.AbortSignal;createPostApp(f.e);await flush();
+ assert.match(f.els.status.textContent,/停止/);assert.equal(f.els['post-button'].disabled,true);assert.equal(f.calls.length,0);
+ const stale=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});let release;
+ stale.e.negotiateTransport=()=>new Promise(r=>release=r);stale.e.AbortSignal=globalThis.AbortSignal;
+ createPostApp(stale.e);stale.els.logout.listeners.click();release({mode:'legacy'});await flush();
+ assert.ok(stale.cap.reload);assert.equal(stale.calls.length,0);
+ const old=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)},reply:j=>j.action==='transport_mode'?{ok:true,mode:'unified',generation,scope}:{ok:true,unified:true,generation,seq:0,digest:'c'.repeat(64),records:[],latestId:null,id:null,board:null,displayCursor:0}});
+ old.e.negotiateTransport=negotiateProductionTransport;old.e.AbortSignal=globalThis.AbortSignal;old.e.localStorage.getItem=k=>old.store.get(k)??null;old.e.window.navigator={locks:{request:async(k,o,fn)=>fn({name:k})}};
+ old.e.window.addEventListener=(key,fn)=>{const prev=old.e.window.listeners[key];old.e.window.listeners[key]=prev?event=>{prev(event);fn(event);}:fn;};
+ old.e.indexedDB={open(){const req={error:Error('broken')};queueMicrotask(()=>req.onerror());return req;}};
+ createPostApp(old.e);await flush();for(let i=0;i<50&&!old.els.status.textContent?.includes('閲覧のみ');i++)await new Promise(r=>setTimeout(r,10));
+ assert.match(old.els.status.textContent,/閲覧のみ/);assert.equal(old.els['post-button'].disabled,true);
+ old.store.delete('wb-session');old.e.window.listeners.storage({key:'wb-session'});await flush();assert.equal(old.els.logout.hidden,true);
+});
+test('full journal posting requires explicit oldest eviction and insert remains a distinct operation',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');const {historyId}=await import('../history-sync.mjs');
+ const token='v'.repeat(40),generation='a'.repeat(64),scope='b'.repeat(64),id=n=>n.toString(16).padStart(64,'0'),contentId=await historyId(board);
+ const rows=Array.from({length:20},(_,i)=>({id:id(i+1),contentId,version:1,order:i+1,board}));let records=rows,approval=false,seq=1,headDigest='c'.repeat(64);
+ const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})},
+ reply:j=>j.action==='transport_mode'?{ok:true,mode:'unified',generation,scope}:j.action==='journal_read_view'?{ok:true,unified:true,generation,seq,digest:headDigest,records,latestId:records.at(-1).id,id:records.at(-1).id,contentId,board,displayCursor:0}:{ok:false,error:'snapshot conflict'}});
+ f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;f.e.window.navigator={locks:{request:async(k,o,fn)=>fn({name:k})}};f.e.window.confirm=()=>approval;
+ createPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
+ for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+ await f.els['post-button'].listeners.click();assert.match(f.els.status.textContent,/取り消/);assert.ok(!f.calls.some(j=>j.action==='journal_apply'));
+ // Reduce fixture count before an explicitly requested insertion; the
+ // simulator refuses the edit, so no authoritative state is changed.
+ records=rows.slice(0,19);seq=2;headDigest='d'.repeat(64);f.els['insert-history'].checked=true;await f.els['post-button'].listeners.click();
+ assert.equal(f.calls.find(j=>j.action==='journal_apply').op.type,'insert');assert.match(f.els.status.textContent,/競合/);
+});
+test('production post ignores a late legacy publication after logout',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ let release,started;const gate=new Promise(r=>release=r),entered=new Promise(r=>started=r);
+ const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)},reply:async j=>{if(j.action==='transport_mode')return {ok:true,mode:'legacy',generation:null,scope};started();await gate;return {ok:true,rev:'1'};}});
+ f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+ const app=createPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
+ for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+ const work=f.els['post-button'].listeners.click();await entered;f.els.logout.listeners.click();release();await work;
+ assert.equal(f.cap.replaced,undefined);assert.equal(f.els['post-button'].disabled,true);assert.equal(app.canReload(),false);
+});
+
+
+test('journal post holds unsubmitted JSON safely on return to baseline, local quota error and reopen with exact pending',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const token='v'.repeat(40),generation='a'.repeat(64),scope='b'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ let policy='writer stopped';
+ const reply=j=>j.action==='transport_mode'?{ok:true,mode:'unified',generation,scope}:j.action==='journal_read_view'?{ok:true,unified:true,generation,seq:0,digest:'c'.repeat(64),records:[],latestId:null,id:null,board:null,displayCursor:0}: {ok:false,error:policy};
+ function setup(storage={}){
+  const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session),...storage},reply});
+  f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.window.navigator={locks:{request:async(k,o,fn)=>fn({name:k})}};f.e.localStorage.getItem=k=>f.store.get(k)??null;
+  let fail=false,failRemove=false;
+  f.e.localStorage.setItem=(k,v)=>{if(fail&&k.startsWith('wb-journal-input:'))throw Error('quota');f.store.set(k,v);};
+  f.e.localStorage.removeItem=k=>{if(failRemove&&k.startsWith('wb-journal-input:'))throw Error('cleanup');f.store.delete(k);};
+  return {f,fail:v=>fail=v,failRemove:v=>failRemove=v};
+ }
+ const {f,fail,failRemove}=setup();createPostApp(f.e);
+ for(let i=0;i<50&&!f.els.status.textContent?.includes('ログイン済み');i++)await new Promise(r=>setTimeout(r,10));
+ fail(true);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();assert.match(f.els.status.textContent,/端末下書き/);
+ fail(false);f.els.json.listeners.input();assert.ok([...f.store.keys()].some(k=>k.startsWith('wb-journal-input:')));
+ f.els.json.value='';f.els.json.listeners.input();assert.ok(![...f.store.keys()].some(k=>k.startsWith('wb-journal-input:')));
+ f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();failRemove(true);
+ await f.els['post-button'].listeners.click();
+ assert.ok([...f.store.keys()].some(k=>k.startsWith('wb-journal-input:')));assert.ok([...f.store.keys()].some(k=>k.startsWith('wb-unified:')));
+ const reopened=setup(Object.fromEntries(f.store)).f;createPostApp(reopened.e);
+ for(let i=0;i<50&&!reopened.els.status.textContent?.includes('下書きの同期');i++)await new Promise(r=>setTimeout(r,10));
+ assert.match(reopened.els.status.textContent,/下書きの同期/);assert.equal(reopened.els['post-button'].disabled,true);
+ assert.equal(reopened.calls.filter(j=>j.action==='journal_apply').length,0);
+});
+test('legacy edit fetch and update response after logout cannot change the current input or saved URL',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');const {historyId}=await import('../history-sync.mjs');
+ const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const id=await historyId(board);
+ for(const delayed of ['history_get','history_update']){
+  let release,started;const gate=new Promise(r=>release=r),entered=new Promise(r=>started=r);
+  const f=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)},reply:async j=>{
+   if(j.action==='transport_mode')return {ok:true,mode:'legacy',generation:null,scope};
+   if(j.action===delayed){started();await gate;}
+   if(j.action==='history_get')return {ok:true,editable:true,entry:{id,rev:'1',board}};
+   if(j.action==='history_update')return {ok:true,entry:{id,rev:'1',board:j.board,contentId:await historyId(j.board)}};
+   throw Error('unexpected '+j.action);
+  }});
+  f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+  createPostApp(f.e);
+  let work;
+  if(delayed==='history_update'){await waitForEditor(f.els);f.els.json.value=JSON.stringify({...board,objects:board.objects.map(o=>o.id==='d'?{...o,text:'edit'}:o)});f.els.json.listeners.input();work=f.els['save-history'].listeners.click();}
+  await entered;f.els.logout.listeners.click();release();if(work)await work;await flush();
+  assert.equal(f.els['post-button'].disabled,true);assert.ok(f.cap.reload);
+  if(delayed==='history_get')assert.equal(f.els.json.value,undefined);
+ }
+});
+
+
+test('journal post refuses outstanding legacy draft; logout during draft-index read never starts journal network',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const token='v'.repeat(40),generation='a'.repeat(64),scope='b'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ function setup(){
+  const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)},reply:j=>j.action==='transport_mode'?{ok:true,mode:'unified',generation,scope}:{ok:true,unified:true,generation,seq:0,digest:'c'.repeat(64),records:[],latestId:null,id:null,board:null,displayCursor:0}});
+  f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;f.e.window.navigator={locks:{request:async(k,o,fn)=>fn({name:k})}};
+  let request,entered;const ready=new Promise(r=>entered=r);
+  f.e.indexedDB={open(){request={};entered();return request;}};
+  const resolve=()=>{request.result={transaction:()=>({objectStore:()=>({getAll:()=>{const r={result:[{id:'old',steps:[{board}]}]};queueMicrotask(()=>r.onsuccess());return r;}})})};request.onsuccess();};
+  return {f,ready,resolve};
+ }
+ const first=setup();createPostApp(first.f.e);await first.ready;first.resolve();
+ for(let i=0;i<50&&!first.f.els.status.textContent?.includes('閲覧のみ');i++)await new Promise(r=>setTimeout(r,10));
+ assert.match(first.f.els.status.textContent,/閲覧のみ/);assert.equal(first.f.els['post-button'].disabled,true);
+ const stale=setup();createPostApp(stale.f.e);await stale.ready;stale.f.els.logout.listeners.click();stale.resolve();await flush();
+ assert.ok(stale.f.cap.reload);assert.ok(!stale.f.calls.some(j=>j.action==='journal_read_view'));
+});
+
+
+test('logout while exact receipt acknowledgment waits for the other-tab lock never updates old post or editor URL',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {createHash}=await import('node:crypto');
+ const generation='a'.repeat(64),scope='b'.repeat(64),token='v'.repeat(40),id='1'.repeat(64);
+ const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ for(const type of ['publish','edit']){
+  let rows=type==='edit'?[{id,version:1,order:1,contentId:await historyId(board),board}]:[],seq=0,digest='c'.repeat(64),lockCount=0,release,entered;
+  const wait=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+  const url='https://example.invalid/whiteboard/post/'+(type==='edit'?id:'');
+  const f=env({pathname:new URL(url).pathname,href:url,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})},reply:async j=>{
+   if(j.action==='transport_mode')return {ok:true,mode:'unified',generation,scope};
+   if(j.action==='journal_read_view'){const last=rows.at(-1);return {ok:true,unified:true,generation,seq,digest,records:rows,latestId:last?.id??null,id:last?.id??null,contentId:last?.contentId??null,board:last?.board??null,displayCursor:0};}
+   if(j.action==='history_get')return {ok:true,generation,seq,digest,entry:rows.find(r=>r.id===j.id)};
+   if(j.action==='journal_apply'){const op=j.op,contentId=await historyId(op.board);rows=[{id:op.id,version:type==='edit'?2:1,order:1,contentId,board:op.board}];seq++;digest=hash(rows);return {ok:true,generation,seq,digest,committedDigest:digest,receipt:{opId:op.opId,id:op.id,seq,fingerprint:hash(stable(op)),evictedId:null}};}
+   throw Error('unexpected '+j.action);
+  }});
+  f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+  f.e.window.navigator={locks:{request:async(k,o,fn)=>{lockCount++;if(lockCount===2){entered();await gate;}return fn({name:k});}}};
+  createPostApp(f.e);
+  if(type==='edit')await waitForEditor(f.els);
+  f.els.json.value=JSON.stringify({...board,objects:board.objects.map(o=>o.id==='d'?{...o,text:'late'}:o)});f.els.json.listeners.input();
+  for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+  const work=f.els[type==='edit'?'save-history':'post-button'].listeners.click();await wait;
+  f.els.logout.listeners.click();release();await work;
+  assert.ok(f.cap.reload);assert.equal(f.els['post-button'].disabled,true);assert.equal(f.cap.replaced,undefined);
+  assert.equal(f.calls.filter(j=>j.action==='journal_apply').length,1);
+ }
+});

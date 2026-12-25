@@ -73,6 +73,9 @@ const server = createServer((req, res) => {
           res.end(JSON.stringify(state.magicOk
             ? {ok: true, endpoint: `http://127.0.0.1:${server.address().port}/realtime`, viewToken: 'dummy-view-token', admin: false}
             : {ok: false}));
+        } else if (j.action === 'transport_mode') {
+          assert.equal(j.token,'dummy-view-token');
+          res.end(JSON.stringify({ok:true,mode:'legacy',generation:null,scope:'c'.repeat(64)}));
         } else if (j.action === 'read_view') {
           assert.equal(url.pathname,'/realtime');state.counts.poll++;
           if (j.token !== 'dummy-view-token') { res.end(JSON.stringify({ok: false})); return; }

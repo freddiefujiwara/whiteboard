@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {assertStagingEndpoints,assertFixtureCapacity,fixtureCleanupIds,shouldRestore,requestClass} from '../e2e/staging-safety.mjs';
+import {assertStagingEndpoints,assertFixtureCapacity,fixtureCleanupIds,shouldRestore,requestClass,guardedLegacyCapability} from '../e2e/staging-safety.mjs';
 const id=n=>n.toString(16).padStart(64,'0');
 const stage='https://script.google.com/macros/s/staging/exec';
 const prod='https://script.google.com/macros/s/production/exec';
@@ -32,4 +32,11 @@ test('route classifier allows only staging paths and exact stage GAS, identifies
  for(const url of [realtime.href,realtime.href+'events?t=secret'])assert.equal(classify(url),'realtime');
  for(const url of [prod,stage+'?x=1','https://freddiefujiwara.com/whiteboard/','https://freddiefujiwara.com/whiteboard/staging-foo/','https://a.ze.gs/other','https://fake.com/a.ze.gs/whiteboard/'])
   assert.equal(classify(url),'unexpected');
+});
+
+test('staging CIT simulates only the exact legacy mode read, never a production call or write',()=>{
+ const realtime=new URL('https://a.ze.gs/whiteboard/'),token='test-session',capability={ok:true,mode:'legacy',scope:id(3),generation:null};
+ const req={url:realtime,realtime,method:'POST',body:{action:'transport_mode',token},token,capability};
+ assert.deepEqual(guardedLegacyCapability(req),capability);
+ for(const patch of [{url:new URL(realtime.href+'events')},{url:new URL(realtime.href+'?x=1')},{method:'GET'},{body:null},{body:{action:'publish_view',token}},{body:{action:'transport_mode',token:'wrong'}},{body:{action:'transport_mode',token,board:{}}},{capability:{...capability,mode:'unified'}},{capability:{...capability,scope:'invalid'}},{capability:{...capability,generation:id(2)}},{capability:null}])assert.equal(guardedLegacyCapability({...req,...patch}),null);
 });
