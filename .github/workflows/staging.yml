@@ -61,7 +61,7 @@ jobs:
       run: npm run build
     - name: Wait for the staging preview to be published
       run: sleep 60
-    - name: Staging CIT against the real staging API (staging only)
+    - name: Unified staging CIT against the real staging GAS (read-only, staging only)
       env:
         WHITEBOARD_STAGING_MAGIC_TOKEN: ${{ secrets.WHITEBOARD_STAGING_MAGIC_TOKEN }}
         STAGING_BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
@@ -69,4 +69,4 @@ jobs:
       run: |
         EXPECTED_STAGING_BUILD=$(grep -o 'whiteboard-build" content="[a-f0-9]*' dist-staging/index.html | grep -o '[a-f0-9]\{20\}')
         export EXPECTED_STAGING_BUILD
-        npm run test:staging-cit
+        node e2e/staging-unified-cit.mjs
