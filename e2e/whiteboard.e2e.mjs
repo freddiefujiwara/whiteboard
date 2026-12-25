@@ -769,10 +769,14 @@ try {
       const order=await first.page.locator('.shared-choice').evaluateAll(nodes=>nodes.map(x=>x.dataset.id));
       assert.deepEqual(order.slice(0,9),[liveId,...older.map(e=>e.id)]);assert.ok(order.length<=20);
       assert.equal(await first.page.locator('.shared-choice').first().getAttribute('aria-current'),'true');
+      assert.deepEqual(await first.page.locator('.shared-badge:visible').allTextContents(),['最新・表示中']);
+      assert.equal(await first.page.locator('.shared-label').count(),0);
+      assert.match(await first.page.locator('.shared-choice').first().getAttribute('aria-label'),/図 1・最新・表示中：とても新しい図/);
+      const preview=await first.page.locator('.shared-preview').first().boundingBox();assert.ok(preview.width>=200);
       assert.match(await first.page.locator('.shared-choice').first().locator('svg').textContent(),/とても新しい図/);
       assert.equal(displayCursor,initialCursor);
       const scroll=await first.page.locator('#shared-list').evaluate(e=>({height:e.clientHeight,content:e.scrollHeight}));
-      assert.ok(scroll.content>scroll.height);assert.ok(scroll.height<=420);
+      assert.ok(scroll.content>scroll.height);assert.ok(scroll.height<=460);
       if(process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR)await first.page.screenshot({path:process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR+'/picker-desktop.png'});
       await first.page.keyboard.press('Escape');assert.equal(await first.page.locator('#shared-panel').isHidden(),true);
       assert.equal(displayCursor,initialCursor);
@@ -793,6 +797,8 @@ try {
       await second.page.click('#shared-picker');
       await second.page.locator('.shared-choice[data-id="'+target.id+'"]').waitFor();
       assert.equal(await second.page.locator('.shared-choice[data-id="'+target.id+'"]').getAttribute('aria-current'),'true');
+      assert.equal(await second.page.locator('.shared-badge:visible').count(),2);
+      assert.deepEqual((await second.page.locator('.shared-badge:visible').allTextContents()).sort(),['最新','表示中'].sort());
       const mobile=await second.page.locator('#shared-panel').boundingBox();assert.ok(mobile.x>=0&&mobile.x+mobile.width<=390);
       if(process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR)await second.page.screenshot({path:process.env.WHITEBOARD_PICKER_SCREENSHOT_DIR+'/picker-mobile.png'});
       await second.page.locator('#shared-close').click();assert.equal(displayCursor,initialCursor+1);
