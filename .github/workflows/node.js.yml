@@ -27,6 +27,9 @@ jobs:
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
       run: npm run build
+    - name: PC/mobile local draw timing (no telemetry)
+      timeout-minutes: 2
+      run: node scripts/browser.mjs
     # The realtime endpoint issued by staging is production. Exercise the
     # actual distributor only on loopback with a synthetic archive instead.
     - name: Checkout pinned distributor for isolated CIT

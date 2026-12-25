@@ -158,14 +158,13 @@ test('sse message, invalid message, error reconnect',async()=>{
  app2.connectSse();
 });
 
-test('poll branches: hidden, errors, unchanged, timing report',async()=>{
+test('poll branches: hidden, errors, unchanged, local timing and no telemetry',async()=>{
  const key='a'.repeat(40);
  const env=makeEnv({hash:'#measure='+key+'&magic=tok'});
  let mode='ok';
  env.fetch=async(url,o)=>{
   env.fetches.push([String(url),o]);
   if(o?.body?.includes('"magic"'))return {ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'})};
-  if(o?.body?.includes('render_timing'))return {ok:true,json:async()=>({})};
   if(mode==='fail')return {ok:false,json:async()=>({ok:false})};
   if(mode==='same')return {ok:true,json:async()=>({ok:true,rev:'1'})};
   return {ok:true,json:async()=>({ok:true,rev:String(env.revNext||1),board})};
@@ -173,7 +172,9 @@ test('poll branches: hidden, errors, unchanged, timing report',async()=>{
  const app=createApp(env);await flush();
  assert.ok(!env.historyUrl.includes('magic=tok'));
  env.revNext=2;await app.poll();await flush();
- assert.ok(env.fetches.some(([u,o])=>o?.body?.includes('render_timing')));
+ assert.ok(!env.fetches.some(([u,o])=>o?.body?.includes('render_timing')));
+ assert.equal(env.document.body.dataset.revision,'2');
+ assert.ok(Number.isFinite(Number(env.document.body.dataset.receiveToDrawMs)));
  mode='same';await app.poll();
  mode='fail';await app.poll();await app.poll();await app.poll();await app.poll();
  assert.ok(app.getState().errors>2);
@@ -190,7 +191,6 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
  let fail=true;
  env.fetch=async(url,o)=>{
   const body=JSON.parse(o.body);
-  if(body.action==='render_timing')return {ok:true};
   env.fetches.push([String(url),o,body]);
   return {ok:true,json:async()=>fail?{ok:false,error:'login required'}:{ok:true,rev:'6',board}};
  };
@@ -216,14 +216,14 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
  env.es.onopen();
  assert.equal(env.els.status.textContent,'接続中');
 });
-test('poll rejects non-http endpoint and timing fetch failure is swallowed',async()=>{
+test('poll rejects non-http endpoint and retired measurement fragment is scrubbed',async()=>{
  const key='b'.repeat(40);
  const env=makeEnv({hash:'#measure='+key,storage:{'wb-session':JSON.stringify({endpoint:'ftp://example.invalid/wb/',viewToken:'vt'})}});
  env.window.BOARD_ENDPOINT='ftp://example.invalid/exec';
  env.fetch=async()=>{throw Error('down');};
  const app=createApp(env);await flush();
  assert.equal(env.els.status.textContent,'再接続中');
- app.reportTiming('1',0,1,2);await flush();
+ assert.ok(!env.historyUrl.includes('measure='));
 });
 
 test('draw validation, image cache eviction, unknown object',async()=>{
@@ -314,7 +314,7 @@ test('logout and pptx save wiring',async()=>{
  assert.equal(env3.location.replaced,'https://example.invalid/whiteboard/');
 });
 
-test('timing key history failure and no-rest fragment',()=>{
+test('retired measurement fragment: history failure and no-rest fragment',()=>{
  const key='c'.repeat(40);
  const env=makeEnv({hash:'#measure='+key,endpoint:'',clientId:'',historyThrow:true});
  createApp(env);
@@ -340,25 +340,26 @@ test('auth storage failure is swallowed',async()=>{
  assert.equal(env2.els.logout.hidden,false);
 });
 
-test("remaining branches: no timing key, empty poll, sse without board",async()=>{
+test("remaining branches: empty poll, sse without board",async()=>{
  const env=makeEnv({storage:{"wb-session":JSON.stringify({endpoint:"https://example.invalid/wb/",viewToken:"vt"})}});
  env.fetch=async()=>({ok:true,json:async()=>({ok:true})});
  const app=createApp(env);await flush();
  assert.equal(env.els.status.textContent,"取得中");
- app.reportTiming("1",0,1,2);
  await env.es.onmessage({data:JSON.stringify({rev:"9"})});
  await env.es.onmessage({data:JSON.stringify({rev:"5",board})});
 });
 
-test('timing uses session view token on sse and no-ops without session',async()=>{
+test('authenticated sse retains local timing but never sends telemetry',async()=>{
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  const bodies=[];
  env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board})};}
  createApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({rev:'7',board})});await flush();
- assert.ok(bodies.some(b=>b.includes('render_timing')&&b.includes('"key":"vt"')));
+ assert.ok(!bodies.some(b=>b.includes('render_timing')));
+ assert.equal(env.document.body.dataset.revision,'7');
+ assert.ok(Number.isFinite(Number(env.document.body.dataset.receiveToDrawMs)));
  const env2=makeEnv({endpoint:'',clientId:''});
- const app2=createApp(env2);app2.reportTiming('1',0,1,2);
+ createApp(env2);assert.ok(!env2.fetches.some(([,o])=>o?.body?.includes('render_timing')));
 });
 
 test('transparent text layer: selectable text over drawing, scaled on fit, replaced on redraw',async()=>{
@@ -634,7 +635,7 @@ test('a new live revision is archived without interrupting local history; rapid 
  const {idb,data}=testHistoryDB(boards.slice(0,3).map((b,i)=>makeEntry(b,i+1,10-i)));
  const env=makeEnv({indexedDB:idb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  const actions=[];
- env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);if(j.action==='render_timing')return {ok:true};return {ok:true,json:async()=>({ok:true,rev:'3',board:boards[2]})};};
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);return {ok:true,json:async()=>({ok:true,rev:'3',board:boards[2]})};};
  const app=createApp(env);await flush();await flush();
  assert.equal(texts(env)[0],'C');await app.navigateHistory(1);assert.equal(texts(env)[0],'B');
  await env.es.onmessage({data:JSON.stringify({rev:'4',board:boards[3]})});await flush();
@@ -662,7 +663,6 @@ test('background archive sync, direct realtime transport and credential-free ind
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const req=JSON.parse(o.body);urls.push([String(url),req.action]);
   if(req.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'2',board:b})};
-  if(req.action==='render_timing')return {ok:true};
   if(req.action==='history_list')return authHistory?{ok:true,json:async()=>({ok:true,entries:[...remote.values()].map(({id,rev})=>({id,rev}))})}:{ok:false};
   if(req.action==='history_put'){const id=await historyId(req.board);remote.set(id,{id,rev:req.rev,board:req.board});return {ok:true,json:async()=>({ok:true,entry:{id,rev:req.rev}})};}
   if(req.action==='history_get')return {ok:true,json:async()=>({ok:true,entry:remote.get(req.id)})};
@@ -691,7 +691,7 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
   await new Promise(r=>setTimeout(r,30));
   assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['live-board'],undefined);assert.ok(env.es);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
   if(fail)assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
-  assert.deepEqual(actions.filter(a=>a!=='render_timing').sort(),fail?['history_get','read_view','read_view']:['history_get','read_view']);
+  assert.deepEqual(actions.sort(),fail?['history_get','read_view','read_view']:['history_get','read_view']);
   assert.ok(!actions.includes('write_view'));
  }
 });
@@ -726,7 +726,6 @@ test('browser back/forward switches figure and URL; unknown id fetches or restor
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?v=9&tv=1',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
   if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
-  if(j.action==='render_timing')return {ok:true};
   return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
  const app=createApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});
@@ -1314,7 +1313,7 @@ test('mode proof delayed across logout is ignored even when the transport resolv
  let release;env.negotiateTransport=()=>new Promise(r=>release=r);
  const app=createApp(env);env.els.logout.listeners.click();release({mode:'legacy'});await flush();
  assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
- assert.equal(app.draw(board),undefined);assert.equal(app.connectSse(),undefined);assert.equal(app.navigateHistory(1),undefined);assert.equal(app.navigateSharedHistory('x'),undefined);assert.equal(app.syncArchive(),undefined);assert.equal(app.openSnapshot(),undefined);assert.equal(app.reportTiming('1',1,1,1),undefined);
+ assert.equal(app.draw(board),undefined);assert.equal(app.connectSse(),undefined);assert.equal(app.navigateHistory(1),undefined);assert.equal(app.navigateSharedHistory('x'),undefined);assert.equal(app.syncArchive(),undefined);assert.equal(app.openSnapshot(),undefined);
 });
 test('verified unified viewer holds old local drafts without replay, keeps individual URL on build refresh, and tears down on session change',async()=>{
  const {negotiateProductionTransport}=await import('../transport-mode.mjs');

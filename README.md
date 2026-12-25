@@ -38,7 +38,7 @@ BOARD_ENDPOINT='https://script.google.com/macros/s/<deployment>/exec' npm run bu
 出力 `dist/` がGitHub Pagesに載せる画面です。`BOARD_ENDPOINT` は
 公開される閲覧用URLで、秘密値ではありません。
 
-模擬GASでPC／スマホ幅の反映時間を測る場合:
+模擬GAS・配信APIでPC／スマホ幅の反映時間をローカル計測する場合（本番GASへの描画ログ送信なし、CIでも送信0を検証）:
 
 ```sh
 npm run build
