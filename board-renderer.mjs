@@ -15,7 +15,7 @@ function createTextLayer(document,layer){
  return {
   replace(objects){
    entries=objects.filter(o=>o.type==='text'&&o.text).map(o=>{
-    const el=document.createElement('div');el.className='wb-text';el.id='wb-text-'+o.id;el.textContent=o.text;return {el,o};
+    const el=document.createElement('div');el.className='wb-text';el.id='wb-text-'+o.id;el.textContent=o.text;el.tabIndex=0;el.setAttribute('role','button');el.setAttribute('aria-label','文字を編集：'+o.text);return {el,o};
    });
    layer.replaceChildren(...entries.map(({el})=>el));
   },
@@ -35,9 +35,20 @@ export function createBoardRenderer(env,root,layer){
  const textLayer=createTextLayer(document,layer);
  let view={scale:1,left:0,top:0};
  let renderedObjects=new Map();
+ let editingId=null,resizeEditor=null;
  const imageElements=new Map();
 
- function layoutTextLayer(){textLayer.layout(view);}
+ function layoutTextLayer(){textLayer.layout(view);resizeEditor?.();}
+ // The textarea draws only the active text. Hide its canvas twin so the
+ // transparent editor cannot double-print the old glyphs underneath it.
+ function setTextEditing(id,resize=null){
+  const old=renderedObjects.get(editingId);
+  if(old)old.obj.visible=true;
+  editingId=id;resizeEditor=resize;
+  const active=renderedObjects.get(id);
+  if(active)active.obj.visible=false;
+  render();
+ }
  function render(){canvas.renderAll();layoutTextLayer();}
  function fit(){
   const width=root.clientWidth,height=root.clientHeight;
@@ -85,11 +96,14 @@ export function createBoardRenderer(env,root,layer){
   // Supported orientations have distinct widths and fixed heights.
   const changed=dimensions.width!==nextDimensions.width;
   dimensions=nextDimensions;
+  const old=renderedObjects.get(editingId);
+  if(old)old.obj.visible=true;
+  editingId=null;resizeEditor=null;
   canvas.remove(...canvas.getObjects());canvas.add(...objects.map(([,o])=>o.obj));
   renderedObjects=new Map(objects);
   textLayer.replace(scene.objects);
   if(changed)fit();else render();
  }
 
- return {fit,element,layoutTextLayer,prepare,paint};
+ return {fit,element,layoutTextLayer,prepare,paint,setTextEditing};
 }

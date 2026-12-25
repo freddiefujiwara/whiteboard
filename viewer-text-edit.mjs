@@ -33,7 +33,7 @@ export function installTextEdit(app){
   const value=draft.input.value;
   if(value===draft.object.text){
    draft.target.textContent=draft.object.text;
-   draft.input.remove();queueStatus(draft.record);return saving;
+   draft.input.remove();draft.target.style.height='';draft.target.tabIndex=0;draft.target.setAttribute('role','button');draft.target.setAttribute('aria-label','文字を編集：'+draft.object.text);app.renderer.setTextEditing(null);queueStatus(draft.record);return saving;
   }
   const task=Promise.resolve().then(async()=>{
    try{
@@ -182,16 +182,42 @@ export function installTextEdit(app){
   const target=event.target,input=io.document.createElement('textarea');
   input.className='wb-inline-input';input.value=object.text;input.maxLength=200;
   input.style.color=object.color;input.setAttribute('aria-label','文字を編集');
-  editor={...presented,object,target,input};
-  const resize=()=>{input.style.height='auto';input.style.height=input.scrollHeight+'px';};
+  const caret=selection?.focusNode&&selection.focusNode===target.firstChild?selection.focusOffset:object.text.length;
+  const draft={...presented,object,target,input};editor=draft;
+  // Keep the visible typography at the board's fitted size while the input
+  // itself stays at least 16 CSS px (avoids iOS Safari focus auto-zoom).
+  const resize=()=>{
+   const font=Number.parseFloat(target.style.fontSize)||object.h,scale=Math.min(1,font/16);
+   input.style.fontSize=Math.max(16,font)+'px';
+   input.style.width=100/scale+'%';
+   // Fabric's canvas baseline sits slightly above the textarea line box.
+   // Compensate at the visible font size, including a scaled mobile input.
+   input.style.transform='translateY('+(-font*0.09375)+'px) scale('+scale+')';
+   input.style.height='auto';input.style.height=input.scrollHeight+'px';
+   target.style.height=input.scrollHeight*scale+'px';
+  };
+  let composing=false,blurred=false;
+  const commit=()=>{if(editor===draft)finish()?.catch(()=>{});};
   input.addEventListener('input',resize);
-  input.addEventListener('blur',()=>{finish()?.catch(()=>{});});
+  input.addEventListener('compositionstart',()=>{composing=true;});
+  input.addEventListener('compositionend',()=>{composing=false;resize();if(blurred){blurred=false;commit();}});
+  input.addEventListener('blur',()=>{
+   if(!composing){commit();return;}
+   // WebKit can deliver blur before compositionend. Let the final IME text
+   // arrive first, with a bounded fallback if compositionend never fires.
+   blurred=true;io.setTimeout(()=>{if(blurred){blurred=false;composing=false;commit();}},100);
+  });
   input.addEventListener('keydown',e=>{
-   if(e.key==='Escape'){e.preventDefault();input.value=object.text;input.blur();}
+   if(composing||e.isComposing||e.keyCode===229)return;
+   if(e.key==='Escape'){e.preventDefault();input.value=object.text;input.blur();target.focus({preventScroll:true});}
    else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();input.blur();}
   });
-  target.replaceChildren(input);resize();input.focus();
+  target.tabIndex=-1;target.removeAttribute('role');target.removeAttribute('aria-label');target.replaceChildren(input);app.renderer.setTextEditing(object.id,resize);
+  input.focus({preventScroll:true});input.setSelectionRange(caret,caret);return true;
  }
+ ui.textLayer.addEventListener('keydown',event=>{
+  if((event.key==='Enter'||event.key===' ')&&event.target.id?.startsWith('wb-text-')&&openEditor(event))event.preventDefault();
+ });
  ui.textLayer.addEventListener('click',event=>{
   if(clickTimer!==null){io.clearTimeout(clickTimer);clickTimer=null;}
   if(event.detail>1)return;

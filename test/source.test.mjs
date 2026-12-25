@@ -17,7 +17,7 @@ function makeEnv(opts={}){
   listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;}};
  const docListeners=[];
  const document={hidden:false,body:{dataset:{},appendChild:el=>{env.appended=el;}},
-  createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',listeners:{},addEventListener(e,f){this.listeners[e]=f;},
+  createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;},
    appendChild(c){this.children.push(c);},replaceChildren(...c){this.children=c;}}),
   execCommand:opts.execCopy||(()=>true),
   getElementById:el,
@@ -1216,4 +1216,18 @@ test('restore confirmation and mutation use only the distributor, never direct G
  installArchive(app);
  for(const action of ['history_restore_info','history_restore_live'])await assert.rejects(app.historyRequest(action,{id:'a'.repeat(64)}),/history unavailable/);
  assert.deepEqual(calls.map(c=>c[0]),[realtime.endpoint,realtime.endpoint]);
+});
+
+test('editing only hides the active Fabric text and restores cached objects on cancel or repaint',async()=>{
+ const {createBoardRenderer}=await import('../board-renderer.mjs');
+ const env=makeEnv(),renderer=createBoardRenderer(env,env.document.getElementById('stage'),env.document.getElementById('text-layer'));
+ const draw=async()=>{const {dimensions,objects}=renderer.prepare(board);renderer.paint(board,dimensions,await objects);};
+ await draw();
+ const [rect,text,line,image]=env.canvas.objects;let resizes=0;
+ const textEl=env.document.getElementById('text-layer').children[0];assert.equal(textEl.tabIndex,0);assert.equal(textEl.attrs.role,'button');assert.match(textEl.attrs['aria-label'],/文字を編集/);
+ renderer.setTextEditing('t',()=>resizes++);assert.equal(text.visible,false);assert.equal(rect.visible,undefined);assert.equal(line.visible,undefined);assert.equal(image.visible,undefined);
+ const first=resizes;renderer.fit();assert.ok(resizes>first);
+ renderer.setTextEditing(null);assert.equal(text.visible,true);
+ renderer.setTextEditing('t',()=>resizes++);await draw();assert.equal(env.canvas.objects[1],text);assert.equal(text.visible,true);
+ renderer.setTextEditing('missing');assert.equal(text.visible,true);renderer.setTextEditing(null);
 });
