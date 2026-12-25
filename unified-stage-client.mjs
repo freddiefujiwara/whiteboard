@@ -12,6 +12,7 @@ const tail=rows=>rows.at(-1)?.id??null;
 const validOp=(op,generation)=>op&&op.generation===generation&&uuidOK(op.opId)&&counter(op.expectedSeq)&&idOK(op.expectedDigest)&&idOK(op.id)&&Object.hasOwn(fields,op.type)&&Object.keys(op).length===6+fields[op.type].length&&fields[op.type].every(k=>Object.hasOwn(op,k))&&(op.type==='publish'?(op.evictId===null||idOK(op.evictId)):op.type==='insert'||counter(op.expectedVersion)&&op.expectedVersion>0);
 class Unavailable extends Error {}
 class Rejected extends Error {}
+function active(signal){if(signal?.aborted)throw new Unavailable('stage transport unavailable');}
 function endpoint(raw,synthetic){
  const u=new URL(raw);
  if(u.username||u.password||u.search||u.hash||!(u.protocol==='https:'||synthetic&&u.protocol==='http:'&&u.hostname==='127.0.0.1'))throw Error('invalid stage endpoint');
@@ -22,21 +23,26 @@ function endpoint(raw,synthetic){
 // One unresolved operation per scope; retry never rebuilds the CAS base.
 // The Web Locks API is required for atomic cross-tab ownership of each
 // persistent scope. A browser without Web Locks refuses staging activation.
-export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl,token,storage,storageKey,fetch=globalThis.fetch,crypto=globalThis.crypto,timeoutMs=5000,synthetic=false,locks=globalThis.navigator?.locks}){
- if(mode!=='staging-isolated'||!idOK(generation)||typeof token!=='string'||token.length<32||typeof storageKey!=='string'||!storageKey||!storage||!crypto||typeof locks?.request!=='function'||!counter(timeoutMs)||timeoutMs===0)throw Error('explicit stage configuration required');
+export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl,token,storage,storageKey,fetch=globalThis.fetch,crypto=globalThis.crypto,timeoutMs=5000,gasTimeoutMs=90000,onPending=()=>{},synthetic=false,locks=globalThis.navigator?.locks}){
+ if(mode!=='staging-isolated'||!idOK(generation)||typeof token!=='string'||token.length<32||typeof storageKey!=='string'||!storageKey||!storage||!crypto||typeof locks?.request!=='function'||!counter(timeoutMs)||timeoutMs===0||!counter(gasTimeoutMs)||gasTimeoutMs<5000||gasTimeoutMs>90000||typeof onPending!=='function')throw Error('explicit stage configuration required');
  const dist=endpoint(distributionUrl,synthetic),gas=endpoint(gasUrl,synthetic);
  if(dist.href===gas.href)throw Error('separate stage endpoints required');
  const key='wb-unified:'+generation+':'+storageKey;
  let head=null,selected=null,displayCursor=null;
  const exclusive=fn=>locks.request(key,{mode:'exclusive',ifAvailable:true},lock=>{if(!lock)throw Error('operation in progress');return fn();});
  function load(){const raw=storage.getItem(key);if(raw===null)return null;const d=JSON.parse(raw);if(!validOp(d.op,generation)||!['local','pending','conflict','committed'].includes(d.status))throw Error('invalid local pending operation');return d;}
- function save(d){storage.setItem(key,JSON.stringify(d));if(JSON.stringify(load())!==JSON.stringify(d))throw Error('local operation not durable');}
+ function changed(d){try{onPending(copy(d));}catch{}}
+ function save(d){storage.setItem(key,JSON.stringify(d));if(JSON.stringify(load())!==JSON.stringify(d))throw Error('local operation not durable');changed(d);}
  function status(){return {head:copy(head),selectedId:selected??head?.latestId??null,displayCursor,pending:copy(load())};}
- async function rpc(url,body){
+ async function rpc(url,body,cancel){
+  const timeout=AbortSignal.timeout(url===gas?gasTimeoutMs:timeoutMs);
+  const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
+  active(signal);
   let r,data;
-  try{r=await fetch(url.href,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',body:JSON.stringify({...body,token}),signal:AbortSignal.timeout(timeoutMs)});}
+  try{r=await fetch(url.href,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',body:JSON.stringify({...body,token}),signal});}
   catch(e){throw new Unavailable('stage transport unavailable',{cause:e});}
   try{data=await r.json();}catch(e){if(r.status>=400&&r.status<500)throw new Rejected('stage request rejected');throw new Unavailable('stage transport unavailable',{cause:e});}
+  active(signal);
   if(data?.ok!==true){
    if(!r.ok&&r.status>=500)throw new Unavailable('stage transport unavailable');
    throw new Rejected(typeof data?.error==='string'?data.error:'stage request rejected');
@@ -54,12 +60,13 @@ export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl
   if(selected&&!x.records.some(r=>r.id===selected))selected=null;
   return true;
  }
- async function gasRead(){
-  const r=await rpc(gas,{action:'journal_pending_read',generation});
+ async function gasRead(cancel){
+  const r=await rpc(gas,{action:'journal_pending_read',generation},cancel);
   const s=r.confirmed?.state;
   if(r.generation!==generation||r.authority!=='distributor'||r.mode!=='staging-isolated'||!counter(r.revision)||!counter(r.pendingCount)||s?.generation!==generation||!Array.isArray(s.receipts)||s.receipts.length!==s.seq||!validRecords(s.records))throw Error('invalid GAS projection');
   const digest=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(s))));
   if(r.confirmed.digest!==digest)throw Error('invalid GAS projection digest');
+  active(cancel);
   const last=s.records.at(-1);
   acceptHead({generation,seq:s.seq,digest,records:s.records,latestId:r.latestId,id:last?.id??null,contentId:last?.contentId??null,board:last?.board??null,pendingCount:r.pendingCount,blocked:r.blocked},'gas');
   return r;
@@ -69,27 +76,52 @@ export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl
   if(displayCursor!==null&&data.cursor<=displayCursor)return false;
   displayCursor=data.cursor;selected=data.id===head.latestId?null:data.id;return true;
  }
- async function read(){
-  try{
-   const r=await rpc(dist,{action:'journal_read_view',...(displayCursor===null?{}:{displayAfter:displayCursor})});
-   if(r.unified!==true||!counter(r.displayCursor))throw Error('invalid distributor snapshot');
-   acceptHead(r,'distribution');
-   if(displayCursor===null)displayCursor=r.displayCursor;else if(r.display)display(r.display);
-  }catch(e){if(!(e instanceof Unavailable))throw e;await gasRead();}
+ // During a slow GAS request, a recovered distributor can answer immediately.
+ // Only a short one-at-a-time probe is in flight; losing results never write
+ // pending storage, and their abort signal prevents a subsequent GAS accept.
+ async function withRecovery(fallback,probe,cancel){
+  active(cancel);
+  const gasCancel=new AbortController(),probeCancel=new AbortController();
+  const gasSignal=cancel?AbortSignal.any([cancel,gasCancel.signal]):gasCancel.signal;
+  const probeSignal=cancel?AbortSignal.any([cancel,probeCancel.signal]):probeCancel.signal;
+  let timer,finished=false;
+  const recovery=new Promise((resolve,reject)=>{
+   function schedule(){if(!finished)timer=setTimeout(check,Math.min(timeoutMs,4000));}
+   async function check(){
+    try{const result=await probe(probeSignal);if(result!==null)resolve(result);else schedule();}
+    catch(e){if(e instanceof Unavailable)schedule();else reject(e);}
+   }
+   schedule();
+  });
+  try{return await Promise.race([fallback(gasSignal),recovery]);}
+  finally{finished=true;clearTimeout(timer);gasCancel.abort();probeCancel.abort();}
+ }
+ async function distributionRead(cancel){
+  const r=await rpc(dist,{action:'journal_read_view',...(displayCursor===null?{}:{displayAfter:displayCursor})},cancel);
+  if(r.unified!==true||!counter(r.displayCursor))throw Error('invalid distributor snapshot');
+  acceptHead(r,'distribution');
+  if(displayCursor===null)displayCursor=r.displayCursor;else if(r.display)display(r.display);
   return status();
  }
- async function history(id){
+ async function read(cancel){
+  try{return await distributionRead(cancel);}
+  catch(e){active(cancel);if(!(e instanceof Unavailable))throw e;}
+  return withRecovery(async signal=>{await gasRead(signal);return status();},distributionRead,cancel);
+ }
+ async function history(id,cancel){
   if(!idOK(id))throw Error('invalid board id');
-  try{
-   const r=await rpc(dist,{action:'history_get',id});
+  async function distributionHistory(cancel){
+   const r=await rpc(dist,{action:'history_get',id},cancel);
    if(r.generation!==generation||r.entry?.id!==id||!counter(r.seq)||!idOK(r.digest)||!validRecords([r.entry])||!r.entry.board)throw Error('invalid history response');
    return copy(r.entry);
-  }catch(e){
-   if(!(e instanceof Unavailable))throw e;
-   const r=await gasRead();
+  }
+  try{return await distributionHistory(cancel);}
+  catch(e){active(cancel);if(!(e instanceof Unavailable))throw e;}
+  return withRecovery(async cancel=>{
+   const r=await gasRead(cancel);
    if(head.seq!==r.confirmed.state.seq||head.digest!==r.confirmed.digest)throw Error('GAS projection behind confirmed head');
    const item=r.confirmed.state.records.find(x=>x.id===id);if(!item)throw Error('not found');return copy(item);
-  }
+  },distributionHistory,cancel);
  }
  function prepare(type,{id,board,expectedVersion,evictId}={}){
   if(!head||!Object.hasOwn(fields,type)||load())throw Error('read confirmed history and settle existing operation first');
@@ -112,46 +144,57 @@ export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl
   const fingerprint=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(stable(op)))));
   if(r?.opId!==op.opId||r.id!==op.id||r.seq!==op.expectedSeq+1||r.fingerprint!==fingerprint||r.evictedId!==(op.type==='publish'?op.evictId:null))throw Error('invalid commit receipt');
  }
- async function confirmed(d,r,digest){
+ async function confirmedResult(d,r,digest){
   if(!idOK(digest))throw Error('invalid committed digest');
   await receipt(d.op,r);
-  const next={op:d.op,status:'committed',receipt:copy(r),committedDigest:digest};save(next);return copy(next);
+  return {op:d.op,status:'committed',receipt:copy(r),committedDigest:digest};
+ }
+ async function distributionAttempt(d,cancel){
+  try{
+   const r=await rpc(dist,{action:'journal_apply',op:d.op},cancel);
+   if(r.generation!==generation||!counter(r.seq)||r.seq<d.op.expectedSeq+1||!idOK(r.digest))throw Error('invalid distributor receipt envelope');
+   return await confirmedResult(d,r.receipt,r.committedDigest);
+  }catch(e){
+   if(e instanceof Rejected){
+    if(['pending recovery','writer stopped','pending conflict'].includes(e.message))return {op:d.op,status:d.status==='pending'?'pending':'local',reason:e.message};
+    return {op:d.op,status:'conflict',reason:e.message};
+   }
+   throw e;
+  }
+ }
+ async function fallbackAttempt(d,cancel){
+  try{
+   const r=await gasRead(cancel);
+   const projected=r.confirmed.state;
+   if(projected.seq>=d.op.expectedSeq&&!projected.receipts.some(x=>x.opId===d.op.opId)&&(projected.seq>d.op.expectedSeq||r.confirmed.digest!==d.op.expectedDigest))return {op:d.op,status:'conflict',reason:'snapshot conflict'};
+   // A newer confirmed GAS snapshot with this exact receipt can settle a
+   // lost response by retrying the same op; never synthesize receipt digest.
+   active(cancel);
+   const accepted=await rpc(gas,{action:'journal_pending_accept',generation,op:d.op,expectedRevision:r.revision},cancel);
+   if(accepted.generation!==generation||typeof accepted.pending!=='boolean')throw Error('invalid fallback acknowledgement');
+   if(!accepted.pending)return await confirmedResult(d,accepted.receipt,accepted.digest);
+   return {op:d.op,status:'pending'};
+  }catch(e){
+   if(e instanceof Rejected&&e.message!=='fallback queue conflict')return {op:d.op,status:'conflict',reason:e.message};
+   if(e instanceof Unavailable||e instanceof Rejected)return copy(load());
+   throw e;
+  }
  }
  async function attempt(d){
   // A durable committed result remains available until the UI explicitly
   // acknowledges it; reloading cannot mistake it for an unsent draft.
   if(d.status==='committed')return copy(d);
-  try{
-   const r=await rpc(dist,{action:'journal_apply',op:d.op});
-   if(r.generation!==generation||!counter(r.seq)||r.seq<d.op.expectedSeq+1||!idOK(r.digest))throw Error('invalid distributor receipt envelope');
-   return await confirmed(d,r.receipt,r.committedDigest);
-  }catch(e){
-   if(e instanceof Rejected){
-    if(['pending recovery','writer stopped','pending conflict'].includes(e.message)){const next={op:d.op,status:d.status==='pending'?'pending':'local',reason:e.message};save(next);return copy(next);}
-    const next={op:d.op,status:'conflict',reason:e.message};save(next);return copy(next);
-   }
+  let next;
+  try{next=await distributionAttempt(d);}
+  catch(e){
    if(!(e instanceof Unavailable))throw e;
-  }
-  try{
    if(d.op.type==='insert')return copy(load()); // GAS fallback does not support insert.
-   const r=await gasRead();
-   const projected=r.confirmed.state;
-   if(projected.seq>=d.op.expectedSeq&&!projected.receipts.some(x=>x.opId===d.op.opId)&&(projected.seq>d.op.expectedSeq||r.confirmed.digest!==d.op.expectedDigest)){
-    const next={op:d.op,status:'conflict',reason:'snapshot conflict'};save(next);return copy(next);
-   }
-   // A newer confirmed GAS snapshot with this exact receipt can settle a
-   // lost response by retrying the same op; never synthesize receipt digest.
-   const accepted=await rpc(gas,{action:'journal_pending_accept',generation,op:d.op,expectedRevision:r.revision});
-   if(accepted.generation!==generation||typeof accepted.pending!=='boolean')throw Error('invalid fallback acknowledgement');
-   if(!accepted.pending)return await confirmed(d,accepted.receipt,accepted.digest);
-   const next={op:d.op,status:'pending'};save(next);return copy(next);
-  }catch(e){
-   if(e instanceof Rejected&&e.message!=='fallback queue conflict'){
-    const next={op:d.op,status:'conflict',reason:e.message};save(next);return copy(next);
-   }
-   if(e instanceof Unavailable||e instanceof Rejected)return copy(load());
-   throw e;
+   next=await withRecovery(cancel=>fallbackAttempt(d,cancel),async cancel=>{
+    const result=await distributionAttempt(d,cancel);
+    return result.status==='committed'||result.status==='conflict'?result:null;
+   });
   }
+  save(next);return copy(next);
  }
  async function submit(op){
   const exact=copy(op);
@@ -164,7 +207,7 @@ export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl
   return exclusive(()=>{const d=load();return d?attempt(d):null;});
  }
  async function acknowledge(opId){
-  return exclusive(()=>{const d=load();if(d?.status!=='committed'||d.op.opId!==opId)throw Error('no matching confirmed receipt');storage.removeItem(key);if(load()!==null)throw Error('local receipt not cleared');});
+  return exclusive(()=>{const d=load();if(d?.status!=='committed'||d.op.opId!==opId)throw Error('no matching confirmed receipt');storage.removeItem(key);if(load()!==null)throw Error('local receipt not cleared');changed(null);});
  }
  async function show(id){
   if(!head?.records.some(r=>r.id===id))throw Error('not found');
@@ -172,9 +215,10 @@ export function createUnifiedStageClient({mode,generation,distributionUrl,gasUrl
  }
  // SSE is only a hint to refresh complete ordered metadata. It must never
  // be treated as full snapshot data nor advance durable operation receipts.
- async function onEvent(event){
-  if(event?.action==='show_history'){if(!head?.records.some(r=>r.id===event.id))await read();display(event);return status();}
-  return read();
+ async function onEvent(event,cancel){
+  active(cancel);
+  if(event?.action==='show_history'){if(!head?.records.some(r=>r.id===event.id))await read(cancel);active(cancel);display(event);return status();}
+  return read(cancel);
  }
  function eventsUrl(){const u=new URL(dist);u.pathname=u.pathname.replace(/\/$/,'')+'/events';u.searchParams.set('t',token);return u.href;}
  return {status,read,history,prepare,submit,retry,acknowledge,show,onEvent,eventsUrl};

@@ -36,7 +36,8 @@ window.WHITEBOARD_UNIFIED_STAGE = {
   mode: 'staging-isolated',
   generation: '<verified dedicated 64-hex generation>',
   distributionUrl: '<verified stage-only distributor endpoint>',
-  gasUrl: '<verified stage-only Apps Script deployment endpoint>'
+  gasUrl: '<verified stage-only Apps Script deployment endpoint>',
+  gasTimeoutMs: 90000 // optional; 5,000–90,000 milliseconds, stage only
 };
 ```
 
@@ -46,7 +47,16 @@ It persists only in sessionStorage for reload. The page has a no-referrer
 policy. Normal production build cannot generate this route. The operator
 must independently verify the CORS/reverse proxy, exact stage endpoints,
 exclusive writer claim, initial migration snapshot and authorization before
-making the route reachable. A real stage test has not yet been performed.
+making the route reachable. The dedicated real GAS smoke observed a read of approximately 49 seconds.
+The stage GAS deadline defaults to 90 seconds; the distributor retains its
+5-second deadline. During a long GAS wait the client probes the distributor
+with the same operation ID and CAS base and cancels the losing request when
+recovery is confirmed. A canceled request may have reached GAS, so the
+original durable operation is always retained until verified acknowledgement.
+The draft status is visible immediately after local durable storage. Background
+read polling is coalesced and canceled before an edit, so a slow GAS read
+cannot delay the initial local write; accepted or ambiguous write attempts
+retain their exact operation identity.
 
 The stage screen has one ordered history. New posts append, text or JSON
 edits retain the selected stable ID in the URL, and deletion removes exactly
