@@ -27,18 +27,15 @@ export function installLocalHistory(app){
   const {entries,index,liveEntry}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId,knownLiveId);
   view.entries=entries;view.index=index;view.liveEntry=liveEntry;
   showHistoryArrows(ui.prev,ui.next,entries,index);
-  view.sharedChoices=sharedHistoryChoices(entries,liveEntry,knownLiveId,view.sharedArchiveIds);
-  app.refreshSharedPicker?.();
-  // Resolve the current raw live ID without delaying the local controls.
+  // Resolve the live ID after updating local controls, but do not publish
+  // an intermediate empty list that would close an open shared picker.
   // A newer draw invalidates this asynchronous thumbnail candidate.
   if(!liveId&&board&&app.historyEnabled&&view.liveBoard===board){
-   void historyId(board,app.env.crypto).catch(()=>null).then(id=>{
-    if(view.entries===entries&&view.liveBoard===board){
-     view.sharedChoices=sharedHistoryChoices(entries,liveEntry,id,view.sharedArchiveIds);
-     app.refreshSharedPicker?.();
-    }
-   });
-  }
+   const id=await historyId(board,app.env.crypto).catch(()=>null);
+   if(view.entries!==entries||view.liveBoard!==board)return;
+   view.sharedChoices=sharedHistoryChoices(entries,liveEntry,id,view.sharedArchiveIds);
+  }else view.sharedChoices=sharedHistoryChoices(entries,liveEntry,knownLiveId,view.sharedArchiveIds);
+  app.refreshSharedPicker?.();
  };
 }
 
@@ -77,6 +74,7 @@ export function installArchive(app){
  });
  // A figure deleted elsewhere while on screen gives way to the live board.
  const onDeleted=id=>app.enqueue(async()=>{
+  view.sharedArchiveIds.delete(id);
   if(view.currentId===id&&view.liveBoard&&(view.currentArchiveId||!sameBoard(view.currentBoard,view.liveBoard))){
    await app.showLive();
    view.historyMode=false;app.setStatus(STATUS.live);
@@ -104,9 +102,9 @@ export function installArchive(app){
   syncing=true;
   try{
    if(!address.route.id||!view.historyMode)await reconcile().catch(()=>{});
-   await app.historySaved();const remote=await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated);view.sharedArchiveIds=new Set(remote.map(e=>e.id));await app.refreshArrows();
+   await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated,async ids=>{view.sharedArchiveIds=new Set(ids);await app.refreshArrows();});
   }
-  catch{view.sharedArchiveIds=new Set();await app.refreshArrows();}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
+  catch{await app.refreshArrows();}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
  };
  app.fetchSnapshot=async id=>{
   const r=await app.historyRequest('history_get',{id});

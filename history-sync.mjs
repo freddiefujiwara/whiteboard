@@ -30,7 +30,7 @@ export function snapshotRecord(entry,time){
 // One serialized background round, no render callbacks. Pull only missing
 // snapshots, upload only missing IDs/older original revisions; the server's
 // revision order is authoritative once it acknowledges an entry.
-export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=()=>{}){
+export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=()=>{},onProgress=()=>{}){
  const local=await store.list(), localById=new Map();
  for(const entry of local){const id=await entryId(entry);if(!localById.has(id)||entry.contentId)localById.set(id,entry);}
  const remove=async id=>{
@@ -47,7 +47,20 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=
   if(!result.entries.every(e=>isHistoryId(e?.id)&&(e.contentId===undefined||isHistoryId(e.contentId))))throw Error('invalid history ID');
   return result.entries;
  };
- let remote=await list();const remoteById=new Map(remote.map(e=>[e.id,e]));
+ // After a valid list, keep only matching verified cache entries. Report
+ // each additional verified snapshot instead of waiting for the entire round.
+ const verified=new Set();
+ const report=()=>onProgress([...verified]);
+ const acceptList=async remote=>{
+  verified.clear();
+  for(const meta of remote){
+   const entry=localById.get(meta.id);
+   if(entry?.remoteId===meta.id&&entry.contentId===meta.contentId)verified.add(meta.id);
+  }
+  await report();
+ };
+ const acceptSnapshot=async id=>{if(!verified.has(id)){verified.add(id);await report();}};
+ let remote=await list();await acceptList(remote);const remoteById=new Map(remote.map(e=>[e.id,e]));
  const combined=new Map(remote.map(e=>[e.id,e]));
  for(const [id,entry] of localById){const prior=combined.get(id);if(!entry.contentId&&!prior?.contentId&&(!prior||Number(entry.rev)<Number(prior.rev)))combined.set(id,{id,rev:entry.rev});}
  const desired=[...combined.values()].sort(order).slice(0,HISTORY_LIMIT);
@@ -61,7 +74,7 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=
    else uploaded=true;
   }
  }
- if(uploaded)remote=await list();
+ if(uploaded){remote=await list();await acceptList(remote);}
  const retained=new Set(remote.map(e=>e.id));
  for(const [id,entry] of localById)if(entry.contentId&&!retained.has(id))await remove(id);
  for(const meta of remote){
@@ -70,7 +83,7 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=
    if(entry.rev!==meta.rev||entry.remoteId!==meta.id||Boolean(entry.inserted)!==Boolean(meta.inserted)){
     const {inserted,...rest}=entry;await store.merge({...rest,rev:meta.rev,remoteId:meta.id,...(meta.inserted?{inserted:true}:{})});
    }
-   if(!entry.contentId)continue;
+   if(!entry.contentId){await acceptSnapshot(meta.id);continue;}
   }else{
    const result=await request('history_get',{id:meta.id});
    if(!result.ok)throw Error('history read failed');
@@ -83,6 +96,7 @@ export async function syncHistoryRound(store,request,onDeleted=()=>{},onUpdated=
   // Remove a cached original after the verified replacement is stored. A live
   // read on another tab can still have added the old content as a local entry.
   if(meta.contentId)for(const old of local)if(old.hash!==meta.id&&await entryId(old)===meta.id)await store.remove(old.hash);
+  await acceptSnapshot(meta.id);
  }
  return remote;
 }
