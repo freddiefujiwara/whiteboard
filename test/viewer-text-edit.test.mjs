@@ -23,7 +23,7 @@ function memoryStore(){
   append:async(id,s)=>records.set(id,{...records.get(id),id,steps:[...(records.get(id)?.steps??[]),s]}),
   ack:async(id,c,pending=false)=>{const r=records.get(id);if(r?.steps[0]?.contentId!==c)return false;const steps=r.steps.slice(1);if(pending)records.set(id,{id,steps,submitted:r.steps[0]});else if(steps.length)records.set(id,{id,steps});else records.delete(id);return true;},
   settle:async(id,c)=>{const r=records.get(id);if(r?.submitted?.contentId!==c)return false;const {submitted,...rest}=r;if(rest.steps.length)records.set(id,rest);else records.delete(id);return true;},
-  conflict:async(id,c)=>{const r=records.get(id);if((r?.steps[0]??r?.submitted)?.contentId===c)records.set(id,{...r,conflict:true});},
+  conflict:async(id,c,reason)=>{const r=records.get(id);if((r?.steps[0]??r?.submitted)?.contentId===c)records.set(id,{...r,conflict:true,reason});},
   discard:async id=>records.delete(id),
  };
 }
@@ -242,4 +242,60 @@ test('storage read failure does not hide authoritative drawing or open an unsava
  assert.equal(await f.app.previewTextDraft(f.board,f.id),f.board);
  assert.match(f.ui.textStatus.textContent,/読み込めません/);
  assert.equal(f.tap(),undefined);
+});
+
+
+test('unarchived current live is safely prepared by distributor before editing',async()=>{
+ const f=await setup();const input=f.tap();input.value='最新を編集';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ f.online();f.notFound('not found');
+ const request=f.app.historyRequest;
+ f.app.historyRequest=async(action,params,...rest)=>{
+  if(action==='history_prepare_edit'){
+   f.calls.push([action,params,...rest]);
+   assert.deepEqual(params,{id:f.id,expectedContentId:f.id});assert.deepEqual(rest,[true]);
+   return {ok:true,entry:f.entry,editable:true};
+  }
+  return request(action,params,...rest);
+ };
+ await f.app.syncTextDrafts();
+ assert.equal(f.store.records.size,0);
+ assert.equal(f.entry.board.objects[0].text,'最新を編集');
+ assert.equal(f.entry.id,f.id);
+});
+test('prepare refusal keeps local draft and explains capacity, deletion, permissions or changed live; transport retries',async()=>{
+ for(const [error,label] of [['history capacity','履歴上限'],['history deleted','削除済'],['history update disabled','編集無効'],['current board changed','最新図変更']]){
+  const f=await setup();const input=f.tap();input.value='保存する下書き';input.blur();
+  await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+  f.online();f.notFound('not found');
+  const request=f.app.historyRequest;let prepares=0;
+  f.app.historyRequest=async(action,params,...rest)=>{
+   if(action==='history_prepare_edit'){prepares++;if(prepares===1)throw Error('offline');return {ok:false,error};}
+   return request(action,params,...rest);
+  };
+  await f.app.syncTextDrafts();assert.equal(f.store.records.get(f.id).conflict,undefined);
+  await f.app.syncTextDrafts();assert.equal(prepares,2);
+  assert.equal(f.store.records.get(f.id).conflict,true);
+  assert.equal(f.store.records.get(f.id).reason,error);
+  assert.equal(f.store.records.get(f.id).steps[0].board.objects[0].text,'保存する下書き');
+  assert.match(f.ui.textStatus.textContent,new RegExp(label));
+  assert.equal(f.calls.some(([a])=>a==='https://example.invalid/realtime'),false);
+ }
+});
+test('prepare aborts on changed session, never prepares an accepted or non-original step',async()=>{
+ const f=await setup();const input=f.tap();input.value='変更';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ f.online();f.notFound('not found');
+ const req=f.app.historyRequest;
+ let prepare=0,change='read';
+ f.app.historyRequest=async(action,...args)=>{
+  if(action==='history_prepare_edit'){prepare++;if(change==='prepare')f.view.realtime={...f.view.realtime};return {ok:true,entry:f.entry,editable:true};}
+  if(change==='read')f.view.realtime={...f.view.realtime};
+  return req(action,...args);
+ };
+ await f.app.syncTextDrafts();assert.equal(prepare,0);
+ change='prepare';await f.app.syncTextDrafts();assert.equal(prepare,1);
+ assert.equal(f.store.records.size,1);
+ f.store.records.get(f.id).steps[0].expectedContentId='z';change='none';
+ await f.app.syncTextDrafts();assert.equal(prepare,1);
 });

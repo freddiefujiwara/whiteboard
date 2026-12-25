@@ -46,7 +46,7 @@ export function createTextDraftStore(indexedDB,scope){
    if(old?.submitted?.contentId!==contentId)return old;
    const {submitted,...rest}=old;return rest.steps.length?rest:null;
   }),
-  conflict:(id,contentId)=>mutate(id,old=>(old?.steps[0]??old?.submitted)?.contentId===contentId?{...old,conflict:true}:old),
+  conflict:(id,contentId,reason)=>mutate(id,old=>(old?.steps[0]??old?.submitted)?.contentId===contentId?{...old,conflict:true,...(reason?{reason}:{})}:old),
   discard:id=>mutate(id,old=>old?.conflict?null:old),
  };
 }

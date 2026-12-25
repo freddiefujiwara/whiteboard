@@ -12,7 +12,8 @@ export function installTextEdit(app){
   ui.textStatus.textContent=text;
   ui.textDiscard.hidden=!conflict;
  };
- const queueStatus=record=>status(record?.conflict?'競合：下書き保留':record?.steps?.length===0?'配信済・GAS同期待ち':record?'端末保存済・同期待ち':'',Boolean(record?.conflict));
+ const holdLabels={'history capacity':'履歴上限：下書き保留','history deleted':'削除済：下書き保留','history update disabled':'編集無効：下書き保留','current board changed':'最新図変更：下書き保留'};
+ const queueStatus=record=>status(record?.conflict?(holdLabels[record.reason]??'競合：下書き保留'):record?.steps?.length===0?'配信済・GAS同期待ち':record?'端末保存済・同期待ち':'',Boolean(record?.conflict));
  const redraw=id=>app.enqueue(async()=>{
   if(view.currentId===id)await app.draw(view.currentBoard,view.currentArchiveId);
  });
@@ -64,7 +65,16 @@ export function installTextEdit(app){
   const {id,steps:[step]}=record,session=view.realtime;
   // The accepted realtime queue may be newer than GAS. While it is pending,
   // a fallback GAS read cannot prove either completion or a conflict.
-  const result=await app.historyRequest('history_get',{id,edit:true},Boolean(record.submitted));
+  let result=await app.historyRequest('history_get',{id,edit:true},Boolean(record.submitted));
+  // The distributor can safely admit its verified current live board to
+  // the archive. Never submit a draft or a browser-supplied board/revision.
+  // A missing historical board cannot be resurrected by this operation.
+  if(result.error==='not found'&&!record.submitted&&step?.expectedContentId===id){
+   if(!view.linked||view.realtime!==session)return false;
+   result=await app.historyRequest('history_prepare_edit',{id,expectedContentId:id},true);
+   if(!view.linked||view.realtime!==session)return false;
+   if(!result.ok&&Object.hasOwn(holdLabels,result.error))await store.conflict(id,step.contentId,result.error);
+  }
   if(!result.ok){
    if(record.submitted&&['not found','forbidden','history update disabled'].includes(result.error))await store.conflict(id,(step??record.submitted).contentId);
    return false; // may not have reached the shared archive yet
