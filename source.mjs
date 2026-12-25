@@ -44,7 +44,7 @@ function bindElements(document){
   root:el('stage'),status:el('status'),textLayer:el('text-layer'),
   displayLink:el('display-link'),postLink:el('post-link'),magicLink:el('magic-link'),
   editLink:el('edit-link'),deleteButton:el('delete-board'),
-  textSync:el('text-sync'),textStatus:el('text-sync-status'),textDiscard:el('text-draft-discard'),
+  textSync:el('text-sync'),textStatus:el('text-sync-status'),textDiscard:el('text-draft-discard'),textRestore:el('text-draft-restore'),
   prev:el('history-prev'),next:el('history-next'),
   login:el('login'),logout:el('logout'),pptxSave:el('pptx-save'),
   keepAwake:el('keep-awake'),update:el('update-board'),

@@ -14,7 +14,7 @@ import {historyId} from '../history-sync.mjs';
 import {canonicalBoard} from '../board.mjs';
 
 const scripts={
- 'whiteboard-server.mjs':'b9020e7ce19fb6424dce89fe48fe8e5a4811d321dd22b89de28a763527a9120e',
+ 'whiteboard-server.mjs':'8718d66acb0ec16ee7cbfbbb6f86720d5e65be055121e112d0d0b6bc0c8b619d',
  'whiteboard-history-queue.mjs':'c22e15353fd4b957f62df09f170dfa8d023d0058762431439097ab6a52612cf7',
 };
 const directory=process.env.WHITEBOARD_DISTRIBUTOR_CHECKOUT;
@@ -30,7 +30,7 @@ const sources=await Promise.all(Object.entries(scripts).map(async([name,digest])
 const KEY='synthetic-write-key-'.repeat(3),VIEW='synthetic-view-token-'.repeat(3),MAGIC='synthetic-magic-token-'.repeat(3);
 const board=title=>canonicalBoard({schema:1,demo:true,objects:[{id:'title',type:'text',x:80,y:100,w:1000,h:40,color:'#111111',text:title}]});
 const initial=board('local CIT initial live'),historical=board('local CIT archived original');
-const values={SYNTHETIC_DEMO_ENABLED:'true',BOARD_JSON_FILE_ID:'seed',VIEW_TOKEN:VIEW,MAGIC_TOKEN:MAGIC,HISTORY_UPDATE_ENABLED:'true',board_meta:JSON.stringify({rev:String(Date.now()),chunks:1}),board_chunk_0:JSON.stringify(initial)};
+const values={SYNTHETIC_DEMO_ENABLED:'true',BOARD_JSON_FILE_ID:'seed',BOARD_WRITE_KEY:KEY,VIEW_TOKEN:VIEW,MAGIC_TOKEN:MAGIC,HISTORY_UPDATE_ENABLED:'true',board_meta:JSON.stringify({rev:String(Date.now()),chunks:1}),board_chunk_0:JSON.stringify(initial)};
 const files=new Map();let allocated=0,held=false;
 const owner={getEmail:()=> 'owner@example.invalid'};
 const privateResource=(extra={})=>({isTrashed:()=>!!extra.trashed,getSharingAccess:()=> 'PRIVATE',getViewers:()=>[],getEditors:()=>[],getOwner:()=>owner,...extra});
@@ -39,23 +39,24 @@ const folder=privateResource({getId:()=> 'folder',createFile:(name,raw,mime)=>{
  files.set(id,file);return file;
 }});
 const props={getProperty:k=>values[k],setProperties:o=>Object.assign(values,o)};
-const ctx=vm.createContext({ContentService:{MimeType:{JSON:'json'},createTextOutput:s=>({setMimeType:()=>JSON.parse(s)})},PropertiesService:{getScriptProperties:()=>props},DriveApp:{Access:{PRIVATE:'PRIVATE'},createFolder:()=>folder,getFolderById:()=>folder,getFileById:id=>files.get(id)},Utilities:{DigestAlgorithm:{SHA_256:'sha'},Charset:{UTF_8:'UTF-8'},computeDigest:(_,s)=>[...createHash('sha256').update(s).digest()].map(x=>x>127?x-256:x)},LockService:{getScriptLock:()=>{let owned=false;return {tryLock:()=>{if(held)return false;held=owned=true;return true;},hasLock:()=>owned,releaseLock:()=>{assert.equal(owned,true);held=owned=false;}};}}});
+const ctx=vm.createContext({ContentService:{MimeType:{JSON:'json'},createTextOutput:s=>({setMimeType:()=>JSON.parse(s)})},PropertiesService:{getScriptProperties:()=>props},DriveApp:{Access:{PRIVATE:'PRIVATE'},createFolder:()=>folder,getFolderById:()=>folder,getFileById:id=>files.get(id)},Utilities:{getUuid:randomUUID,DigestAlgorithm:{SHA_256:'sha'},Charset:{UTF_8:'UTF-8'},computeDigest:(_,s)=>[...createHash('sha256').update(s).digest()].map(x=>x>127?x-256:x)},LockService:{getScriptLock:()=>{let owned=false;return {tryLock:()=>{if(held)return false;held=owned=true;return true;},hasLock:()=>owned,releaseLock:()=>{assert.equal(owned,true);held=owned=false;}};}}});
 const gasSource=await readFile(path.join(gasDirectory,'Code.js'));
-assert.equal(createHash('sha256').update(gasSource).digest('hex'),'94e69f3b63cb78df6822bcffee7daaf7ee23fb94809dd4d11210223dfebd25aa','unexpected GAS source; refuse to execute');
+assert.equal(createHash('sha256').update(gasSource).digest('hex'),'353369c610cd7d00c461015d75944f1bcb8573ca989e41716cb0d41159bdd501','unexpected GAS source; refuse to execute');
 new vm.Script(gasSource.toString('utf8')).runInContext(ctx);
 const gas=body=>ctx.doPost({postData:{contents:JSON.stringify(body)}});
 const prior=[];
-for(let i=0;i<19;i++){
+for(let i=0;i<18;i++){
  const result=gas({action:'history_put',token:VIEW,rev:String(i+1),board:board('existing '+i)});
  assert.equal(result.ok,true);prior.push(result.entry.id);
 }
 const initialId=await historyId(initial);
-let holdWrite=true,releaseWrite,writeGate=new Promise(r=>releaseWrite=r),writeAttempts=0,prepareRequests=[];
+let holdWrite=true,releaseWrite,writeGate=new Promise(r=>releaseWrite=r),writeAttempts=0,prepareRequests=[],restoreRequests=[];
 async function archiveRequest(body,base){
  values.REALTIME_ENDPOINT=base+'realtime';
  if(body.action==='history_put')return {ok:false,error:'busy'}; // ordinary background sync deliberately unavailable
  if(body.action==='render_timing')return {ok:true};
  if(body.action==='history_prepare_edit'){prepareRequests.push(body);}
+ if(body.action==='history_restore_live'){restoreRequests.push(body);}
  if(body.action==='history_update'){writeAttempts++;if(holdWrite)await writeGate;}
  return gas(body);
 }
@@ -177,24 +178,73 @@ try{
  assert.equal(prepareRequests.length,1);
  assert.deepEqual(prepareRequests[0],{action:'history_prepare_edit',token:VIEW,id:initialId,expectedContentId:initialId,rev:rawBefore.rev,board:rawBefore.board});
  assert.equal(gas({action:'history_get',token:VIEW,id:initialId}).entry.board.objects[0].text,initial.objects[0].text);
- assert.equal(gas({action:'history_list',token:VIEW}).entries.length,20);
+ assert.equal(gas({action:'history_list',token:VIEW}).entries.length,19);
  const rawAfter=await post({action:'read_view',token:VIEW});assert.equal(rawAfter.rev,rawBefore.rev);assert.deepEqual(rawAfter.board,rawBefore.board);
  console.log('ok: both real browsers received SSE for safely admitted live ID before GAS storage settled; live revision unchanged');
  holdWrite=false;releaseWrite();
  await until(()=>gas({action:'history_get',token:VIEW,id:initialId}).entry.board.objects[0].text===edited,'GAS did not settle');
  assert.deepEqual(gas({action:'history_list',token:VIEW}).entries.map(e=>e.id).sort(),[...prior,initialId].sort());
- const next=board('second unarchived live'),nextId=await historyId(next);
- const response=await post({action:'publish_view',token:VIEW,postId:randomUUID(),submittedAt:Date.now()+1,board:next});
- assert.equal(response.ok,true);
+ // Reproduce the legacy bug: a raw live remains after its archive was
+ // deleted. Ordinary sync and editing must NOT resurrect that tombstone.
+ const next=board('tombstoned raw live'),nextId=await historyId(next);
+ let submittedAt=Date.now();
+ const publish=async scene=>post({action:'publish_view',token:VIEW,postId:randomUUID(),submittedAt:submittedAt=Math.max(Date.now(),submittedAt+1),board:scene});
+ assert.equal((await publish(next)).ok,true);
+ const rawNext=await post({action:'read_view',token:VIEW});
+ values['whiteboard_history_deleted_'+nextId]='1'; // old deployment's marker, same failure as production
+ assert.equal(gas({action:'history_restore_info',token:VIEW,id:nextId}).error,'forbidden');
+ assert.equal(gas({action:'history_restore_live',token:VIEW,id:nextId,expectedContentId:nextId,rev:rawNext.rev,board:rawNext.board,expectedTombstone:'1'}).error,'forbidden');
  await Promise.all([waitText(one.page,next.objects[0].text),waitText(two.page,next.objects[0].text)]);
- await one.page.locator('#wb-text-title').click();await one.page.locator('.wb-inline-input').fill('capacity draft');await one.page.locator('#status').click();
- await waitText(one.page,'capacity draft');
- await one.page.waitForFunction(()=>document.querySelector('#text-sync-status').textContent.includes('履歴上限'));
+ const restoredText='restored draft follows live';
+ await one.page.locator('#wb-text-title').click();await one.page.locator('.wb-inline-input').fill(restoredText);await one.page.locator('#status').click();
+ await one.page.locator('#text-draft-restore').waitFor({state:'visible'});
+ assert.match(await one.page.locator('#text-sync-status').textContent(),/削除済/);
  assert.equal(await two.page.locator('#wb-text-title').textContent(),next.objects[0].text);
  assert.equal(gas({action:'history_get',token:VIEW,id:nextId}).error,'not found');
- assert.deepEqual(gas({action:'history_list',token:VIEW}).entries.map(e=>e.id).sort(),[...prior,initialId].sort());
- assert.equal([...files.values()].filter(f=>f.trashed).length,1); // only old version of initial edit
- console.log('ok: full 20-entry archive preserved all existing IDs/files, draft stayed local');
+ // A tombstoned individual URL needs the authenticated live read for
+ // initial rendering. Resume normal startup polling only for this reload,
+ // then block it again so the second screen's edit still proves SSE.
+ screenState.a.pollBlocked=false;
+ await one.page.reload();await waitText(one.page,restoredText);await one.page.locator('#text-draft-restore').waitFor({state:'visible'});
+ screenState.a.pollBlocked=true;
+ one.page.once('dialog',d=>d.dismiss());await one.page.locator('#text-draft-restore').click();
+ await one.page.waitForFunction(()=>!document.querySelector('#text-draft-restore').disabled);
+ assert.equal(restoreRequests.length,0);assert.equal(gas({action:'history_get',token:VIEW,id:nextId}).error,'not found');
+ holdWrite=true;writeGate=new Promise(r=>releaseWrite=r);const previousWrites=writeAttempts;
+ one.page.once('dialog',d=>d.accept());await one.page.locator('#text-draft-restore').click();
+ await Promise.all([waitText(one.page,restoredText),waitText(two.page,restoredText)]);
+ await until(()=>writeAttempts>previousWrites,'restored queued edit did not start');
+ assert.equal(restoreRequests.length,1);
+ assert.deepEqual(restoreRequests[0],{action:'history_restore_live',token:VIEW,key:KEY,id:nextId,expectedContentId:nextId,rev:rawNext.rev,board:rawNext.board,expectedTombstone:'1'});
+ assert.equal(gas({action:'history_get',token:VIEW,id:nextId}).entry.board.objects[0].text,next.objects[0].text);
+ const same=await post({action:'read_view',token:VIEW});assert.deepEqual(same.board,rawNext.board);assert.equal(same.rev,rawNext.rev);
+ holdWrite=false;releaseWrite();
+ await until(()=>gas({action:'history_get',token:VIEW,id:nextId}).entry.board.objects[0].text===restoredText,'restored edit did not settle');
+ const keep=[...prior,initialId,nextId].sort();
+ assert.deepEqual(gas({action:'history_list',token:VIEW}).entries.map(e=>e.id).sort(),keep);
+ console.log('ok: tombstoned real live held after reload/cancel; explicit restore then 2-screen SSE, same stable ID/revision, existing histories retained');
+ // With 20 occupied slots, neither ordinary admission nor explicit restore
+ // can delete an existing figure to make room.
+ const full=board('third unarchived live'),fullId=await historyId(full);
+ assert.equal((await publish(full)).ok,true);
+ await Promise.all([waitText(one.page,full.objects[0].text),waitText(two.page,full.objects[0].text)]);
+ await one.page.locator('#wb-text-title').click();await one.page.locator('.wb-inline-input').fill('capacity draft');await one.page.locator('#status').click();
+ await one.page.waitForFunction(()=>document.querySelector('#text-sync-status').textContent.includes('履歴上限'));
+ assert.equal(await two.page.locator('#wb-text-title').textContent(),full.objects[0].text);
+ assert.equal(gas({action:'history_get',token:VIEW,id:fullId}).error,'not found');
+ const tomb=board('fourth tombstoned live'),tombId=await historyId(tomb);
+ assert.equal(gas({action:'history_delete',token:VIEW,id:tombId}).deleted,true);
+ assert.equal((await publish(tomb)).ok,true);
+ await Promise.all([waitText(one.page,tomb.objects[0].text),waitText(two.page,tomb.objects[0].text)]);
+ await one.page.locator('#wb-text-title').click();await one.page.locator('.wb-inline-input').fill('capacity restore draft');await one.page.locator('#status').click();
+ await one.page.locator('#text-draft-restore').waitFor({state:'visible'});
+ one.page.once('dialog',d=>d.accept());await one.page.locator('#text-draft-restore').click();
+ await one.page.waitForFunction(()=>document.querySelector('#text-sync-status').textContent.includes('履歴上限'));
+ assert.equal(await two.page.locator('#wb-text-title').textContent(),tomb.objects[0].text);
+ assert.equal(gas({action:'history_get',token:VIEW,id:tombId}).error,'not found');
+ assert.deepEqual(gas({action:'history_list',token:VIEW}).entries.map(e=>e.id).sort(),keep);
+ assert.equal([...files.values()].filter(f=>f.trashed).length,2); // only replaced versions of the two edited IDs
+ console.log('ok: full 20-entry archive preserved all existing IDs/files on both admission and explicit restoration; original tombstone retained');
 }finally{
  holdWrite=false;releaseWrite?.();
  await browser?.close();

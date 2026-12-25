@@ -24,15 +24,16 @@ function memoryStore(){
   ack:async(id,c,pending=false)=>{const r=records.get(id);if(r?.steps[0]?.contentId!==c)return false;const steps=r.steps.slice(1);if(pending)records.set(id,{id,steps,submitted:r.steps[0]});else if(steps.length)records.set(id,{id,steps});else records.delete(id);return true;},
   settle:async(id,c)=>{const r=records.get(id);if(r?.submitted?.contentId!==c)return false;const {submitted,...rest}=r;if(rest.steps.length)records.set(id,rest);else records.delete(id);return true;},
   conflict:async(id,c,reason)=>{const r=records.get(id);if((r?.steps[0]??r?.submitted)?.contentId===c)records.set(id,{...r,conflict:true,reason});},
+  resume:async(id,c)=>{const r=records.get(id);if(r?.reason!=='history deleted'||r.steps[0]?.contentId!==c)return false;const {conflict,reason,...rest}=r;records.set(id,rest);return true;},
   discard:async id=>records.delete(id),
  };
 }
 async function setup({store=memoryStore(),linked=true,enabled=true}={}){
  const board=structuredClone(base),id=await historyId(board);
- const ui=Object.fromEntries(['textLayer','textSync','textStatus','textDiscard'].map(k=>[k,element(k)]));
- const view={linked,currentId:id,currentBoard:board,currentArchiveId:null,realtime:{endpoint:'https://example.invalid/realtime',viewToken:'vt'},historyMode:false};
+ const ui=Object.fromEntries(['textLayer','textSync','textStatus','textDiscard','textRestore'].map(k=>[k,element(k)]));
+ const view={linked,currentId:id,currentBoard:board,liveBoard:board,rev:'10',currentArchiveId:null,realtime:{endpoint:'https://example.invalid/realtime',viewToken:'vt'},historyMode:false};
  let entry={id,rev:'10',board},visible=board,online=false,selection=null,editable=true,notFound=false,pending=false;
- const calls=[],timers=[],window=Object.assign(element(),{BOARD_ENDPOINT:'https://example.invalid/gas',getSelection:()=>selection}),document=Object.assign(element(),{hidden:false,createElement:()=>element()});
+ const calls=[],timers=[],window=Object.assign(element(),{BOARD_ENDPOINT:'https://example.invalid/gas',getSelection:()=>selection,confirm:()=>true}),document=Object.assign(element(),{hidden:false,createElement:()=>element()});
  const app={ui,view,env:{crypto:globalThis.crypto},draftStore:store,historyEnabled:enabled,
   io:{window,document,setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout:n=>{timers[n-1].cancelled=true;},AbortSignal,fetch:async(url,o)=>{
    const body=JSON.parse(o.body);calls.push([url,body]);
@@ -298,4 +299,88 @@ test('prepare aborts on changed session, never prepares an accepted or non-origi
  assert.equal(f.store.records.size,1);
  f.store.records.get(f.id).steps[0].expectedContentId='z';change='none';
  await f.app.syncTextDrafts();assert.equal(prepare,1);
+});
+
+async function deletedDraft(){
+ const f=await setup();const input=f.tap();input.value='保存する下書き';input.blur();
+ await waitFor(()=>f.store.records.size===1&&f.timers.length>0);
+ const step=f.store.records.get(f.id).steps[0];
+ await f.store.conflict(f.id,step.contentId,'history deleted');await f.app.previewTextDraft(f.board,f.id);
+ f.online();f.notFound('not found');
+ const request=f.app.historyRequest;
+ const info={ok:true,id:f.id,rev:'10',tombstone:'1'};
+ const restored={ok:true,retained:true,entry:{id:f.id,rev:'10'}};
+ let preview=info,result=restored,confirmation=true,confirmations=0,restoreCalls=0,onInfo=()=>{},onRestore=()=>{},onConfirm=()=>{},onRead=()=>{};
+ f.window.confirm=()=>{confirmations++;onConfirm();return confirmation;};
+ f.app.historyRequest=async(action,params,...rest)=>{
+  if(action==='history_restore_info'){f.calls.push([action,params,...rest]);onInfo();return preview;}
+  if(action==='history_restore_live'){f.calls.push([action,params,...rest]);restoreCalls++;onRestore();if(result===restored)f.notFound(false);return result;}
+  onRead();return request(action,params,...rest);
+ };
+ return {...f,get entry(){return f.entry;},get visible(){return f.visible;},step,info,restored,preview:v=>preview=v,result:v=>result=v,confirmation:v=>confirmation=v,
+  onInfo:v=>onInfo=v,onRestore:v=>onRestore=v,onConfirm:v=>onConfirm=v,onRead:v=>onRead=v,
+  get confirmations(){return confirmations;},get restoreCalls(){return restoreCalls;}};
+}
+test('read-only restore preview, cancellation leaves tombstone and draft; explicit confirmation resumes same ID',async()=>{
+ const f=await deletedDraft();assert.equal(f.ui.textRestore.hidden,false);
+ f.confirmation(false);await f.ui.textRestore.fire('click');
+ assert.equal(f.confirmations,1);assert.equal(f.restoreCalls,0);
+ assert.equal(f.store.records.get(f.id).conflict,true);
+ f.confirmation(true);await f.ui.textRestore.fire('click');
+ await waitFor(()=>f.store.records.size===0);
+ assert.equal(f.confirmations,2);assert.equal(f.restoreCalls,1);
+ assert.deepEqual(f.calls.find(([a])=>a==='history_restore_live'),['history_restore_live',{id:f.id,expectedContentId:f.id,expectedRev:'10',expectedTombstone:'1'},true]);
+ assert.equal(f.entry.id,f.id);assert.equal(f.entry.board.objects[0].text,'保存する下書き');
+ assert.equal(f.ui.textRestore.hidden,true);
+});
+test('already restored after lost response is reconciled read-only, then CAS without a second restore',async()=>{
+ const f=await deletedDraft();f.notFound(false);
+ await f.ui.textRestore.fire('click');await waitFor(()=>f.store.records.size===0);
+ assert.equal(f.confirmations,0);assert.equal(f.restoreCalls,0);
+});
+test('older, changed, unauthenticated or competing restoration never writes, preserves local draft',async()=>{
+ const f=await deletedDraft();
+ f.view.linked=false;await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.view.linked=true;
+ f.view.currentId='elsewhere';await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.view.currentId=f.id;
+ f.view.liveBoard=null;await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.view.liveBoard=f.board;
+ f.view.liveBoard={...f.board,orientation:'landscape'};await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.view.liveBoard=f.board;
+ f.onRead(()=>{f.view.rev='11';});await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.view.rev='10';f.onRead(()=>{});
+ f.onInfo(()=>{f.view.rev='11';});await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.view.rev='10';f.onInfo(()=>{});
+ f.onConfirm(()=>{f.view.realtime={...f.view.realtime};});await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);f.onConfirm(()=>{});
+ assert.equal(f.store.records.get(f.id).steps[0].contentId,f.step.contentId);
+ assert.equal(f.ui.textRestore.hidden,false);
+});
+test('restore refusal, malformed receipt, network uncertainty and external conflict retain draft',async()=>{
+ const f=await deletedDraft();
+ for(const error of ['history capacity','history update disabled','current board changed','forbidden','busy']){
+  f.preview({ok:false,error});await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);
+ }
+ for(const value of [{...f.info,id:'invalid'},{...f.info,rev:'999'},{...f.info,tombstone:null},{...f.info,tombstone:'x'}]){
+  f.preview(value);await f.ui.textRestore.fire('click');assert.equal(f.restoreCalls,0);
+ }
+ f.preview(f.info);
+ for(const error of ['history capacity','history update disabled','current board changed','history restore changed','forbidden','busy']){
+  f.result({ok:false,error});await f.ui.textRestore.fire('click');assert.equal(f.store.records.get(f.id).conflict,true);
+ }
+ for(const value of [{...f.restored,retained:false},{...f.restored,entry:null},{...f.restored,entry:{id:f.id,rev:'999'}},{...f.restored,entry:{id:f.id,rev:'10',contentId:'x'}}]){
+  f.result(value);await f.ui.textRestore.fire('click');assert.equal(f.store.records.get(f.id).conflict,true);
+ }
+ f.offline();await f.ui.textRestore.fire('click');assert.equal(f.ui.textRestore.hidden,false);f.online();
+ f.notFound('forbidden');await f.ui.textRestore.fire('click');f.notFound(false);
+ f.editable(false);await f.ui.textRestore.fire('click');f.editable(true);
+ const other=structuredClone(f.board);other.objects[0].text='other';await f.external(other);await f.ui.textRestore.fire('click');
+ assert.equal(f.store.records.get(f.id).steps[0].contentId,f.step.contentId);
+});
+
+test('second click/discard during restore does not race, and navigation or another tab does not corrupt status',async()=>{
+ const f=await deletedDraft();let release,entered=false;
+ const hold=new Promise(r=>release=r),request=f.app.historyRequest;
+ f.app.historyRequest=async(action,...args)=>{if(action==='history_restore_info'){entered=true;await hold;}return request(action,...args);};
+ const inflight=f.ui.textRestore.fire('click');await waitFor(()=>entered);
+ await f.ui.textRestore.fire('click');await f.ui.textDiscard.fire('click');assert.equal(f.store.records.size,1);
+ const other={...f.board,orientation:'landscape'};await f.app.previewTextDraft(other,null);f.view.currentId=await historyId(other);
+ release();await inflight;assert.equal(f.restoreCalls,0);assert.equal(f.ui.textRestore.hidden,true);
+ const g=await deletedDraft();g.store.resume=async()=>false;await g.ui.textRestore.fire('click');assert.equal(g.store.records.size,1);
+ const h=await deletedDraft();h.app.historyRequest=async()=>{throw null;};await h.ui.textRestore.fire('click');assert.match(h.ui.textStatus.textContent,/復元未確認/);
+ const i=await deletedDraft();i.onRestore(()=>{void i.app.previewTextDraft({...i.board,orientation:'landscape'},'elsewhere');});await i.ui.textRestore.fire('click');await waitFor(()=>i.store.records.size===0);
 });

@@ -90,3 +90,13 @@ test('admission refusal reason persists with the protected draft',async()=>{
  assert.equal(await store.conflict('id','a','history capacity'),true);
  assert.deepEqual(await store.get('id'),{id:'id',steps:[a],conflict:true,reason:'history capacity'});
 });
+
+test('only a matching deleted draft can resume after explicit restoration',async()=>{
+ const db=fakeIDB(),store=createTextDraftStore(db.idb,'scope');
+ await store.append('id',a);await store.append('id',b);
+ assert.equal(await store.resume('missing','a'),false);
+ assert.equal(await store.resume('id','a'),false);
+ await store.conflict('id','a','history capacity');assert.equal(await store.resume('id','a'),false);
+ await store.conflict('id','a','history deleted');assert.equal(await store.resume('id','b'),false);
+ assert.equal(await store.resume('id','a'),true);assert.deepEqual(await store.get('id'),{id:'id',steps:[a,b]});
+});

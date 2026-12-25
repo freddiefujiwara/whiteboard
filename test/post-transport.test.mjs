@@ -86,3 +86,15 @@ test('live admission is realtime-only even when caller forgets, with a longer pr
  await assert.rejects(readHistory(args),/history unavailable/);
  assert.deepEqual(calls,[[session.endpoint,body]]);
 });
+
+test('restoration lock is transient but never falls back to GAS or marks a normal conflict',async()=>{
+ const {RestorationBusy,updateHistory}=await import('../post-transport.mjs');
+ let calls=0;const fetch=async()=>{calls++;return fake({ok:false,error:'history restoration in progress'},409);};
+ await assert.rejects(updateHistory({...env,fetch,id:'a'.repeat(64),expectedContentId:'a'.repeat(64)}),RestorationBusy);
+ assert.equal(calls,1);
+ await assert.rejects(request(async()=>fake({},409),AbortSignal,env.gateway,{}),RejectedPost);
+ await assert.rejects(request(async()=>({ok:false,status:409,json:async()=>{throw Error('nonjson');}}),AbortSignal,env.gateway,{}),RejectedPost);
+ let pending=0;
+ await reconcileFallback({...env,fetch,historyRequest:async()=>({ok:true,pending:{board,postId:env.postId,submittedAt:env.submittedAt}}),onPending:()=>pending++,onSettled:()=>{}});
+ assert.equal(pending,0);
+});
