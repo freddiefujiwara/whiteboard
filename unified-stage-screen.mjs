@@ -13,7 +13,9 @@ export function stageOptions(config,location){
  if(!synthetic&&location.protocol!=='https:')throw Error('HTTPSが必要です');
  const distributionUrl=new URL(config.distributionUrl,location.href),gasUrl=new URL(config.gasUrl,location.href);
  if(synthetic&&(distributionUrl.origin!==location.origin||gasUrl.origin!==location.origin))throw Error('合成テストは同一origin専用です');
- return {mode:config.mode,generation:config.generation,distributionUrl:distributionUrl.href,gasUrl:gasUrl.href,synthetic};
+ const gasTimeoutMs=Object.hasOwn(config,'gasTimeoutMs')?config.gasTimeoutMs:90000;
+ if(!Number.isSafeInteger(gasTimeoutMs)||gasTimeoutMs<5000||gasTimeoutMs>90000)throw Error('GAS待ち時間は5000〜90000msで指定してください');
+ return {mode:config.mode,generation:config.generation,distributionUrl:distributionUrl.href,gasUrl:gasUrl.href,gasTimeoutMs,synthetic};
 }
 // Separate stage controller. The renderer and canonical board validator are
 // the production implementations; no legacy history writes are reachable.
@@ -24,7 +26,8 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
   prev:el('history-prev'),next:el('history-next'),sharedPrev:el('shared-prev'),sharedNext:el('shared-next'),post:el('new-post'),edit:el('edit-json'),remove:el('delete-board'),retry:el('retry'),disconnect:el('disconnect'),
   panel:el('json-panel'),json:el('json'),save:el('save-json'),cancel:el('cancel-json'),heading:el('json-heading')};
  let config=null,client=null,renderer=null,source=null,lastCursor=null,current=null,pinned=null,latest=null,records=[],pending=null,editing=null,jsonMode=null,busy=false,closed=false,timer=null,clickTimer=null;
- let queue=Promise.resolve();
+ let queue=Promise.resolve(),refreshCancel=null,pollQueued=false;
+ const cancelRefresh=()=>refreshCancel?.abort();
  const enqueue=fn=>{const p=queue.then(fn);queue=p.catch(()=>{});return p;};
  const status=s=>{ui.status.textContent=s;};
  const report=e=>{status('未確認：'+e.message);};
@@ -48,7 +51,8 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
   const scene=renderer.prepare(board);renderer.paint(board,scene.dimensions,await scene.objects);
   current=entry?{...entry,board}:null;address(current?.id);controls();
  }
- async function apply(state,{initial=false}={}){
+ async function apply(state,{initial=false,signal}={}){
+  signal?.throwIfAborted();
   const head=state.head;pending=state.pending;
   if(!head){controls();return;}
   records=head.records;latest=head.latestId;
@@ -61,7 +65,8 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
   }
   if(!meta)await draw(null);
   else if(current?.id!==chosen||current.contentId!==meta.contentId){
-   const entry=chosen===latest?{...meta,board:head.board}:await client.history(chosen);
+   const entry=chosen===latest?{...meta,board:head.board}:await client.history(chosen,signal);
+   signal?.throwIfAborted();
    if(entry.id!==meta.id||entry.contentId!==meta.contentId||entry.version!==meta.version)throw Error('履歴が更新されました。再読み込みしてください');
    await draw(entry);
   }else {current={...meta,board:current.board};address(chosen);}
@@ -70,8 +75,11 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
  }
  async function refresh(event,initial=false){
   if(!client||closed||editing||jsonMode)return;
-  try{await apply(event?await client.onEvent(event):await client.read(),{initial});}
-  catch(e){pending=client.status().pending;report(e);controls();}
+  const cancel=new AbortController();refreshCancel=cancel;
+  try{const state=event?await client.onEvent(event,cancel.signal):await client.read(cancel.signal);
+   if(!cancel.signal.aborted&&!editing&&!jsonMode)await apply(state,{initial,signal:cancel.signal});}
+  catch(e){if(!cancel.signal.aborted){pending=client.status().pending;report(e);controls();}}
+  finally{if(refreshCancel===cancel)refreshCancel=null;}
  }
  async function write(type,board,base){
   if(!client||pending||busy)throw Error('下書きを先に同期してください');
@@ -94,14 +102,14 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
   source=new EventSource(client.eventsUrl());
   source.onmessage=e=>{void enqueue(async()=>{try{await refresh(JSON.parse(e.data));}catch(error){report(error);}});};
   source.onerror=()=>{status('配信再接続中');};
-  timer=env.setInterval(()=>{void enqueue(async()=>{if(closed||editing||jsonMode)return;pending=client.status().pending;if(pending&&pending.status!=='conflict'&&pending.status!=='committed')await retry();else await refresh();}).catch(report);},4000);
+  timer=env.setInterval(()=>{if(pollQueued||closed||editing||jsonMode||busy)return;pollQueued=true;void enqueue(async()=>{if(closed||editing||jsonMode||busy)return;pending=client.status().pending;if(pending&&pending.status!=='conflict'&&pending.status!=='committed')await retry();else await refresh();}).catch(report).finally(()=>pollQueued=false);},4000);
  }
  async function connect(token){
   if(client||closed)return;
   try{
    if(!config)throw Error('ステージング専用設定が必要です');
    if(!w.navigator?.locks)throw Error('Web Locks非対応：編集を開始できません');
-   client=makeClient({...config,token,storage:localStorage,storageKey:'stage-screen',locks:w.navigator.locks,crypto:w.crypto,fetch:env.fetch});
+   client=makeClient({...config,token,storage:localStorage,storageKey:'stage-screen',onPending:d=>{pending=d;controls();},locks:w.navigator.locks,crypto:w.crypto,fetch:env.fetch});
    // Authenticate before persisting the viewer session or opening events.
    const state=await client.read();
    if(!renderer){renderer=makeRenderer(env,ui.root,ui.layer);new ResizeObserver(renderer.fit).observe(ui.root);renderer.fit();}
@@ -119,7 +127,7 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
  }
  function openJson(type){
   if(!client||pending||busy||editing||jsonMode||(type==='edit'&&!current))return;
-  jsonMode={type,base:current};ui.panel.hidden=false;ui.heading.textContent=type==='edit'?'同じ図を編集':'新しい図を投稿';
+  cancelRefresh();jsonMode={type,base:current};ui.panel.hidden=false;ui.heading.textContent=type==='edit'?'同じ図を編集':'新しい図を投稿';
   ui.json.value=JSON.stringify(type==='edit'?current.board:example,null,2);ui.json.focus();controls();
  }
  function closeJson(){jsonMode=null;ui.panel.hidden=true;controls();}
@@ -150,7 +158,7 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
   const target=event.target,object=current.board.objects.find(o=>o.type==='text'&&target.id==='wb-text-'+o.id);if(!object)return;
   const input=d.createElement('textarea');input.className='wb-inline-input';input.value=object.text;input.maxLength=200;input.style.color=object.color;input.setAttribute('aria-label','文字を編集');
   const caret=selection?.focusNode&&selection.focusNode===target.firstChild?selection.focusOffset:object.text.length;
-  editing={entry:current,object,target,input};
+  cancelRefresh();editing={entry:current,object,target,input};
   const resize=()=>{const font=Number.parseFloat(target.style.fontSize)||object.h,scale=Math.min(1,font/16);input.style.fontSize=Math.max(16,font)+'px';input.style.width=100/scale+'%';input.style.transform='translateY('+(-font*.09375)+'px) scale('+scale+')';input.style.height='auto';input.style.height=input.scrollHeight+'px';};
   let composing=false,blurred=false;
   input.addEventListener('input',resize);
@@ -160,13 +168,13 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
   input.addEventListener('keydown',e=>{if(composing||e.isComposing||e.keyCode===229)return;if(e.key==='Escape'){e.preventDefault();finishText(true);}else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();input.blur();}});
   target.tabIndex=-1;target.removeAttribute('role');target.replaceChildren(input);renderer.setTextEditing(object.id,resize);input.focus({preventScroll:true});input.setSelectionRange(caret,caret);controls();
  }
- const run=fn=>()=>void enqueue(fn).catch(report);
+ const run=fn=>()=>{cancelRefresh();void enqueue(fn).catch(report);};
  ui.connectForm.addEventListener('submit',e=>{e.preventDefault();const token=ui.token.value;void enqueue(()=>connect(token));});
  ui.prev.addEventListener('click',run(()=>navigate(-1,false)));ui.next.addEventListener('click',run(()=>navigate(1,false)));
  ui.sharedPrev.addEventListener('click',run(()=>navigate(-1,true)));ui.sharedNext.addEventListener('click',run(()=>navigate(1,true)));
  ui.post.addEventListener('click',()=>openJson('publish'));ui.edit.addEventListener('click',()=>openJson('edit'));
  ui.save.addEventListener('click',run(saveJson));ui.cancel.addEventListener('click',()=>{closeJson();void enqueue(()=>refresh());});
- ui.remove.addEventListener('click',()=>{const base=current;void enqueue(async()=>{if(!base||current?.id!==base.id||current.version!==base.version)throw Error('図が更新されました。削除を再確認してください');if(w.confirm('この図を削除しますか？'))await write('delete',null,base);}).catch(report);});
+ ui.remove.addEventListener('click',()=>{cancelRefresh();const base=current;void enqueue(async()=>{if(!base||current?.id!==base.id||current.version!==base.version)throw Error('図が更新されました。削除を再確認してください');if(w.confirm('この図を削除しますか？'))await write('delete',null,base);}).catch(report);});
  ui.retry.addEventListener('click',run(retry));
  ui.layer.addEventListener('click',event=>{
   if(clickTimer!==null){env.clearTimeout(clickTimer);clickTimer=null;}
@@ -177,7 +185,7 @@ export function createUnifiedStageScreen(env,{makeClient=createUnifiedStageClien
  });
  ui.layer.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.id?.startsWith('wb-text-')){e.preventDefault();textEditor(e);}});
  ui.disconnect.addEventListener('click',()=>{sessionStorage.removeItem('wb-unified-stage-token:'+config.generation);w.location.reload();});
- function close(){closed=true;source?.close();if(timer!==null)env.clearInterval(timer);if(clickTimer!==null)env.clearTimeout(clickTimer);}
+ function close(){closed=true;cancelRefresh();source?.close();if(timer!==null)env.clearInterval(timer);if(clickTimer!==null)env.clearTimeout(clickTimer);}
  w.addEventListener('pagehide',close);controls();
  try{config=stageOptions(env.config,location);const saved=sessionStorage.getItem('wb-unified-stage-token:'+config.generation);if(saved)void enqueue(()=>connect(saved));else status('ステージング閲覧キーを入力してください');}
  catch(e){report(e);}

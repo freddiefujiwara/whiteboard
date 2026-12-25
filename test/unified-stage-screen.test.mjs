@@ -14,6 +14,7 @@ function setup({records=[row(1),row(2)],config,location='http://127.0.0.1/unifie
  const elements=new Map(),el=id=>{if(!elements.has(id))elements.set(id,element(id));return elements.get(id);};
   el('json-panel').hidden=true;el('connect').hidden=false;
  const doc={getElementById:el,createElement:()=>element()};
+ let notifyPending,releaseSubmit,holdRead=false,readStarted=false,readAborted=false;
  let url=new URL(location),selection=null,confirm=true,seq=0,latest=records.at(-1)?.id??null,pending=null,cursor=1,selected=latest,source='distribution',failure=null,submitMode='commit',historyFailure=null,historyOverride=null,emptyHead=false,afterRead=null;
  const loc={get href(){return url.href;},get pathname(){return url.pathname;},get origin(){return url.origin;},get protocol(){return url.protocol;},get hostname(){return url.hostname;},reload(){w.reloaded=true;}};
  const win=element(),w=Object.assign(win,{navigator:{locks},crypto:globalThis.crypto,getSelection:()=>selection,confirm:()=>confirm,location:loc});
@@ -31,10 +32,10 @@ function setup({records=[row(1),row(2)],config,location='http://127.0.0.1/unifie
   return pending;
  };
  const client={
-  status,read:async()=>{if(failure)throw Error(failure);afterRead?.();return status();},onEvent:async e=>{requests.push(['event',e]);return status();},
+  status,read:async signal=>{if(holdRead){readStarted=true;await new Promise((_,reject)=>signal.addEventListener('abort',()=>{readAborted=true;holdRead=false;reject(Error('read canceled'));},{once:true}));}if(failure)throw Error(failure);afterRead?.();return status();},onEvent:async e=>{requests.push(['event',e]);return status();},
   history:async id=>{if(historyFailure)throw Error(historyFailure);return historyOverride??records.find(r=>r.id===id);},
   prepare(type,p){requests.push(['prepare',type,p]);if(submitMode==='prepare-error')throw Error('conflict');return {type,...p,opId:'op'};},
-  async submit(op){requests.push(['submit',op]);if(submitMode==='throw')throw Error('quota');if(submitMode==='pending'||submitMode==='conflict')return pending={op,status:submitMode,reason:submitMode==='conflict'?'snapshot conflict':undefined};return applyOp(op);},
+  async submit(op){requests.push(['submit',op]);if(submitMode==='throw')throw Error('quota');if(submitMode==='hold'){pending={op,status:'local'};notifyPending(pending);await new Promise(r=>releaseSubmit=r);}if(submitMode==='pending'||submitMode==='conflict')return pending={op,status:submitMode,reason:submitMode==='conflict'?'snapshot conflict':undefined};return applyOp(op);},
   async retry(){requests.push(['retry']);return applyOp(pending.op);},
   async acknowledge(opId){requests.push(['ack',opId]);pending=null;},
   async show(id){requests.push(['show',id]);selected=id;cursor++;return status();},eventsUrl:()=>'/events',
@@ -45,13 +46,16 @@ function setup({records=[row(1),row(2)],config,location='http://127.0.0.1/unifie
  setTimeout(fn){timers.push(fn);return timers.length;},clearTimeout(i){timers[i-1]=()=>{};},
  setInterval(fn){intervals.push(fn);return intervals.length;},clearInterval(i){intervals[i-1]=()=>{};},
  config:config??{mode:'staging-isolated',generation:gen,synthetic:true,distributionUrl:'/delivery',gasUrl:'/gas'}};
- const app=createUnifiedStageScreen(env,{makeClient:opts=>{requests.push(['connect',opts.token]);return client;},makeRenderer:()=>renderer});
- return {app,el,w,env,requests,renders,sources,timers,intervals,memory,connect:()=>app.connect('x'.repeat(40)),setSelection:v=>selection=v,setConfirm:v=>confirm=v,setSubmit:v=>submitMode=v,setFailure:v=>failure=v,setHistoryFailure:v=>historyFailure=v,setHistoryOverride:v=>historyOverride=v,setPending:v=>pending=v,setEmptyHead:v=>emptyHead=v,
+ const app=createUnifiedStageScreen(env,{makeClient:opts=>{requests.push(['connect',opts.token]);notifyPending=opts.onPending;return client;},makeRenderer:()=>renderer});
+ return {app,el,w,env,requests,renders,sources,timers,intervals,memory,connect:()=>app.connect('x'.repeat(40)),setSelection:v=>selection=v,setConfirm:v=>confirm=v,setSubmit:v=>submitMode=v,holdRead:()=>{holdRead=true;},get readStarted(){return readStarted;},get readAborted(){return readAborted;},releaseSubmit:()=>releaseSubmit(),setFailure:v=>failure=v,setHistoryFailure:v=>historyFailure=v,setHistoryOverride:v=>historyOverride=v,setPending:v=>pending=v,setEmptyHead:v=>emptyHead=v,
  setState:(rows,{selectedId=null,newCursor=false,from='distribution'}={})=>{records=rows;set();selected=selectedId;source=from;if(newCursor)cursor++;seq++;},
  target:()=>{const e=element('wb-text-title');e.style.fontSize='12px';e.firstChild={};return e;},get url(){return url;},get status(){return el('status').textContent;}};
 }
 test('configuration validates exclusive stage route, protocol, and same-origin synthetic proxy',()=>{
  const cfg={mode:'staging-isolated',generation:gen,distributionUrl:'/delivery',gasUrl:'/gas',synthetic:true};
+ assert.equal(stageOptions(cfg,new URL('http://127.0.0.1/unified-stage/')).gasTimeoutMs,90000);
+ assert.equal(stageOptions({...cfg,gasTimeoutMs:60000},new URL('http://127.0.0.1/unified-stage/')).gasTimeoutMs,60000);
+ assert.throws(()=>stageOptions({...cfg,gasTimeoutMs:90001},new URL('http://127.0.0.1/unified-stage/')));
  assert.equal(stageOptions(cfg,new URL('http://127.0.0.1/unified-stage/')).distributionUrl,'http://127.0.0.1/delivery');
  assert.throws(()=>stageOptions(cfg,new URL('http://example.invalid/unified-stage/')));
  assert.throws(()=>stageOptions({...cfg,gasUrl:'https://example.invalid'},new URL('http://127.0.0.1/unified-stage/')));
@@ -144,4 +148,26 @@ test('text selection caret, double click, unchanged blur, IME timeout, and same-
 });
 test('delete target must still exist and be matching version before confirm',async()=>{
  const f=setup({records:[]});await f.connect();f.el('delete-board').fire('click');await until(()=>f.status.includes('削除を再確認'));
+});
+
+test('a locally durable draft is visible immediately during slow GAS save',async()=>{
+ const f=setup();await f.connect();f.setSubmit('hold');
+ f.el('edit-json').fire('click');f.el('json').value=JSON.stringify(board('slow edit'));f.el('save-json').fire('click');
+ await until(()=>f.el('draft-status').textContent.includes('端末保存済・配信待ち'));
+ assert.equal(f.app.getState().current.board.objects[0].text,'text2');assert.equal(f.app.getState().pending.status,'local');
+ f.releaseSubmit();await until(()=>f.app.getState().current.board.objects[0].text==='slow edit');
+ assert.equal(f.app.getState().pending,null);
+});
+
+test('slow periodic read is canceled immediately by inline editing, and periodic reads coalesce',async()=>{
+ const f=setup();await f.connect();f.holdRead();f.intervals[0]();await until(()=>f.readStarted);
+ f.intervals[0]();f.intervals[0]();
+ const target=f.target();f.el('text-layer').fire('click',{target});await until(()=>f.readAborted);
+ const input=target.children[0];input.value='edit while polling';f.setSubmit('hold');input.fire('keydown',{key:'Enter',ctrlKey:true,preventDefault(){}});
+ await until(()=>f.el('draft-status').textContent.includes('端末保存済'));assert.equal(f.app.getState().current.board.objects[0].text,'text2');
+ f.releaseSubmit();await until(()=>f.app.getState().current.board.objects[0].text==='edit while polling');
+});
+test('a queued periodic read skips when the user opens an editor first',async()=>{
+ const f=setup();await f.connect();f.holdRead();f.intervals[0]();f.el('edit-json').fire('click');
+ await sleep();assert.equal(f.readStarted,false);assert.equal(f.el('json-panel').hidden,false);
 });

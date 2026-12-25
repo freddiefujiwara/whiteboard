@@ -210,3 +210,123 @@ test('publish receipt uses explicit eviction field; bad shared display response 
  const op=c.prepare('publish',{board:board('x')});assert.equal(op.evictId,null);
  assert.equal((await c.submit(op)).status,'committed');
 });
+
+test('stage GAS timeout is independently bounded and does not lengthen distributor deadline',async()=>{
+ const f=fixture();
+ for(const value of [4999,90001,90000.5,'90000',null])assert.throws(()=>createUnifiedStageClient({...f.options,gasTimeoutMs:value}));
+ const calls=[],original=AbortSignal.timeout;
+ AbortSignal.timeout=ms=>{calls.push(ms);return original(ms);};
+ try{
+  f.gasHead();const c=createUnifiedStageClient({...f.options,timeoutMs:5000,gasTimeoutMs:90000});await c.read();
+  assert.deepEqual(calls,[5000]);f.offline(true);await c.read();
+  assert.deepEqual(calls,[5000,5000,90000]);
+ }finally{AbortSignal.timeout=original;}
+});
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const holdUntilAbort=(signal,onAbort)=>new Promise((resolve,reject)=>{
+ signal.addEventListener('abort',()=>{onAbort();reject(Error('aborted'));},{once:true});
+});
+test('durable local draft is reported immediately; recovered distributor interrupts slow GAS read',async()=>{
+ const f=fixture(),notifications=[],sent=[];let aborted=false;
+ const original=f.options.fetch;
+ const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,onPending:d=>notifications.push(d),fetch:async(url,opts)=>{
+  const b=JSON.parse(opts.body);if(b.action==='journal_apply')sent.push(b.op);
+  if(b.action==='journal_pending_read'){f.offline(false);return holdUntilAbort(opts.signal,()=>aborted=true);}
+  return original(url,opts);
+ }});
+ await c.read();const op=c.prepare('edit',{id:id(2),expectedVersion:1,board:board('recovered')});
+ f.offline(true);const inFlight=c.submit(op);await delay(0);
+ assert.equal(c.status().pending.status,'local');assert.deepEqual(notifications[0].op,op);
+ const result=await inFlight;assert.equal(result.status,'committed');assert.equal(aborted,true);
+ assert.ok(sent.length>=2&&sent.every(x=>JSON.stringify(x)===JSON.stringify(op)));
+ assert.equal(f.gasPending(),null);await c.acknowledge(op.opId);assert.equal(notifications.at(-1),null);
+});
+test('recovery interrupts an ambiguous GAS accept without inventing a second operation ID',async()=>{
+ const f=fixture(),sent=[],accepted=[];let aborted=false;
+ const original=f.options.fetch,c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
+  const b=JSON.parse(opts.body);
+  if(b.action==='journal_apply')sent.push(b.op);
+  if(b.action==='journal_pending_accept'){
+   accepted.push(b.op);await original(url,opts); // GAS may have accepted even though reply is lost
+   f.offline(false);return holdUntilAbort(opts.signal,()=>aborted=true);
+  }
+  return original(url,opts);
+ }});
+ f.gasHead();await c.read();const op=c.prepare('delete',{id:id(2),expectedVersion:1});f.offline(true);
+ const result=await c.submit(op);assert.equal(result.status,'committed');assert.equal(aborted,true);
+ assert.deepEqual(accepted,[op]);assert.ok(sent.length>=2&&sent.every(x=>JSON.stringify(x)===JSON.stringify(op)));
+ assert.deepEqual(f.gasPending(),op);assert.equal((await c.retry()).receipt.opId,op.opId);
+});
+test('slow GAS can still finish while distributor remains down or is temporarily replaying pending work',async()=>{
+ for(const recovering of [false,true]){
+  const f=fixture(),notifications=[],sent=[];const original=f.options.fetch;
+  const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,onPending:d=>notifications.push(d),fetch:async(url,opts)=>{
+   const b=JSON.parse(opts.body);if(b.action==='journal_apply')sent.push(b.op);
+   if(b.action==='journal_pending_read'){if(recovering){f.offline(false);f.deny('pending recovery');}await delay(30);}
+   return original(url,opts);
+  }});
+  f.gasHead();await c.read();const op=c.prepare('edit',{id:id(2),expectedVersion:1,board:board('offline')});f.offline(true);
+  const r=await c.submit(op);assert.equal(r.status,'pending');assert.deepEqual(f.gasPending(),op);
+  assert.ok(sent.length>=2&&sent.every(x=>JSON.stringify(x)===JSON.stringify(op)));
+  assert.deepEqual(notifications.map(x=>x.status),['local','pending']);
+ }
+});
+test('explicit conflict from recovered distributor preserves the draft and stops GAS fallback',async()=>{
+ const f=fixture();let aborted=false;const original=f.options.fetch;
+ const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
+  const b=JSON.parse(opts.body);if(b.action==='journal_pending_read'){f.offline(false);f.deny('snapshot conflict');return holdUntilAbort(opts.signal,()=>aborted=true);}
+  return original(url,opts);
+ }});
+ await c.read();const op=c.prepare('delete',{id:id(2),expectedVersion:1});f.offline(true);
+ const r=await c.submit(op);assert.equal(r.status,'conflict');assert.equal(r.reason,'snapshot conflict');assert.deepEqual(r.op,op);
+ assert.equal(f.gasPending(),null);assert.equal(aborted,true);
+});
+test('slow GAS read and history fetch are interruptible by the recovered distributor',async()=>{
+ for(const kind of ['read','history']){
+  const f=fixture();let aborted=false;const original=f.options.fetch;
+  const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
+   const b=JSON.parse(opts.body);if(b.action==='journal_pending_read'){f.offline(false);return holdUntilAbort(opts.signal,()=>aborted=true);}
+   return original(url,opts);
+  }});
+  await c.read();f.offline(true);
+  const r=kind==='read'?await c.read():await c.history(id(1));assert.equal(aborted,true);
+  assert.equal(kind==='read'?r.head.source:r.id,kind==='read'?'distribution':id(1));
+ }
+});
+test('notification callback failure cannot erase an already persisted draft',async()=>{
+ const f=fixture(),c=createUnifiedStageClient({...f.options,onPending:()=>{throw Error('view removed');}});
+ await c.read();const op=c.prepare('delete',{id:id(2),expectedVersion:1});
+ assert.equal((await c.submit(op)).status,'committed');await c.acknowledge(op.opId);assert.equal(c.status().pending,null);
+ assert.throws(()=>createUnifiedStageClient({...f.options,onPending:null}));
+});
+
+test('late GAS response after recovery cannot replace confirmed distributor state',async()=>{
+ const f=fixture();let done=false;const original=f.options.fetch;
+ const c=createUnifiedStageClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
+  if(JSON.parse(opts.body).action==='journal_pending_read'){f.offline(false);await delay(30);done=true;}
+  return original(url,opts);
+ }});
+ await c.read();f.offline(true);assert.equal((await c.read()).head.source,'distribution');
+ await delay(45);assert.equal(done,true);assert.equal(c.status().head.source,'distribution');
+});
+test('invalid recovered distributor snapshot rejects and cancels outstanding GAS',async()=>{
+ const f=fixture();let aborted=false;const original=f.options.fetch;
+ const c=createUnifiedStageClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
+  if(JSON.parse(opts.body).action==='journal_pending_read'){f.offline(false);f.raw(new Response(JSON.stringify({ok:true,unified:false})));return holdUntilAbort(opts.signal,()=>aborted=true);}
+  return original(url,opts);
+ }});
+ await c.read();f.offline(true);await assert.rejects(c.read(),/invalid distributor snapshot/);assert.equal(aborted,true);
+});
+
+test('caller can cancel background GAS read or history without sending a write',async()=>{
+ for(const kind of ['read','history','event']){
+  const f=fixture();let started,aborted=false;const waiting=new Promise(r=>started=r),original=f.options.fetch;
+  const c=createUnifiedStageClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
+   if(JSON.parse(opts.body).action==='journal_pending_read'){started();return holdUntilAbort(opts.signal,()=>aborted=true);}
+   return original(url,opts);
+  }});
+  await c.read();f.offline(true);const stop=new AbortController();
+  const r=kind==='read'?c.read(stop.signal):kind==='history'?c.history(id(1),stop.signal):c.onEvent({action:'journal_committed'},stop.signal);
+  await waiting;stop.abort();await assert.rejects(r,/stage transport unavailable/);assert.equal(aborted,true);assert.equal(f.gasPending(),null);
+ }
+});
