@@ -55,7 +55,7 @@ try {
  for(const p of [desk,phone]){
   await p.waitForFunction(()=>document.body.dataset.revision==='1');
   assert.equal(await p.locator('#timing').count(),0);
-  assert.equal(await p.locator('header strong').textContent(),'ホワイトボード');
+  assert.equal(await p.locator('header strong').getAttribute('aria-label'),'ホワイトボード');
  }
  assert.equal(new URL(desk.url()).hash,'');
  const readTiming=p=>p.evaluate(()=>({
