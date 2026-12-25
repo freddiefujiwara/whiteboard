@@ -1,5 +1,5 @@
 import {historyId,syncHistoryRound,boardRoute,entryId,editedEntryId} from './history-sync.mjs';
-import {detachedFrom,STATUS,viewStatus} from './viewer-history.mjs';
+import {detachedFrom,STATUS,viewStatus,hasLocalGutters} from './viewer-history.mjs';
 import {request} from './post-transport.mjs';
 
 // Drawing a figure and keeping its ID, URL and edit link in step with it.
@@ -45,7 +45,8 @@ export function installDisplay(app){
  };
 }
 
-// ◀ ▶ and the browser's back/forward move between figures on this device only.
+// The margin/footer controls and browser back/forward remain local; the
+// labeled header arrows dispatch one authenticated shared display command.
 export function installNavigation(app){
  const {env,io,ui,view,address}=app;
  app.navigateHistory=delta=>app.enqueue(async()=>{
@@ -89,6 +90,46 @@ export function installNavigation(app){
   catch{app.setStatus(STATUS.unavailable);if(view.currentId)address.showBoard(view.currentId,false);}
   await app.refreshArrows();
  }
+ // The actual Fabric paint occupies only its fitted rectangle. Gutter controls
+ // are outside that rectangle, below selectable text, never over board content.
+ let geometry=null;
+ app.refreshLocalLayout=()=>{
+  if(!geometry||!view.linked)return;
+  const {width,height,left,boardWidth,boardHeight}=geometry;
+  const gutters=hasLocalGutters(width,height+(ui.localFooter.hidden?0:44),boardWidth,boardHeight);
+  const host=gutters?ui.root:ui.localFooter;
+  ui.localFooter.hidden=gutters;
+  for(const button of [ui.prev,ui.next]){
+   if(button.parentNode!==host)host.appendChild(button);
+   button.style.width=gutters?Math.max(0,Math.floor(left))+'px':'';
+  }
+ };
+ app.renderer.setNavigationLayout(layout=>{geometry=layout;app.refreshLocalLayout();});
+ const online=()=>view.linked&&view.realtime?.endpoint&&view.rev&&!view.fallbackPreview
+  &&!view.errors&&(env.navigator??io.window.navigator)?.onLine!==false&&!view.sharing&&!view.deleting;
+ app.refreshSharedArrows=()=>{
+  const ready=online();
+  ui.sharedPrev.disabled=!ready||!view.sharedTargets.prev;
+  ui.sharedNext.disabled=!ready||!view.sharedTargets.next;
+ };
+ app.navigateSharedHistory=async delta=>{
+  if(!online())return;
+  const id=view.sharedTargets[delta>0?'prev':'next'];
+  if(!id)return;
+  const session=view.realtime;
+  view.sharing=true;app.refreshSharedArrows();
+  try{
+   const result=await request(io.fetch,io.AbortSignal,session.endpoint,{action:'show_history',token:session.viewToken,id},7000);
+   if(result.id!==id||!Number.isSafeInteger(result.cursor))throw Error();
+   if(view.linked&&view.realtime===session)await app.applyDisplay({id,cursor:result.cursor});
+  }catch{if(view.linked&&view.realtime===session)app.setStatus('共有表示の切替を確認できません');}
+  finally{view.sharing=false;app.refreshSharedArrows();}
+ };
+ ui.sharedPrev.addEventListener('click',()=>app.navigateSharedHistory(1));
+ ui.sharedNext.addEventListener('click',()=>app.navigateSharedHistory(-1));
+ io.window.addEventListener('offline',app.refreshSharedArrows);
+ io.window.addEventListener('online',app.refreshSharedArrows);
+ app.refreshSharedArrows();
  ui.prev.addEventListener('click',()=>app.navigateHistory(1));
  ui.next.addEventListener('click',()=>app.navigateHistory(-1));
  io.window.addEventListener('popstate',()=>app.enqueue(onPopState));

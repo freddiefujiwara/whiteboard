@@ -561,11 +561,14 @@ try {
     try{
       for(const width of [320,390]){
         await page.setViewportSize({width,height:844});
+        await page.waitForFunction(()=>document.querySelector('#history-prev').parentElement.id==='local-history-footer');
         const controls=await page.evaluate(()=>{
-          const bounds=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width,height:r.height,touch:getComputedStyle(e).touchAction};};
-          return {ppt:bounds('pptx-save'),prev:bounds('history-prev'),next:bounds('history-next'),viewport:innerWidth,boardTouch:getComputedStyle(document.getElementById('stage')).touchAction};
+          const bounds=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height,touch:getComputedStyle(e).touchAction};};
+          return {ppt:bounds('pptx-save'),prev:bounds('history-prev'),next:bounds('history-next'),sharedPrev:bounds('shared-history-prev'),sharedNext:bounds('shared-history-next'),viewport:innerWidth,boardTouch:getComputedStyle(document.getElementById('stage')).touchAction};
         });
-        assert.ok(controls.ppt.right<controls.prev.left-8,'PPT is separated from history controls');
+        assert.ok(controls.ppt.bottom<controls.prev.top-8,'PPT is separated vertically from local history controls');
+        assert.ok(controls.ppt.right<controls.sharedPrev.left,'PPT is separated horizontally from shared history controls');
+        assert.ok(controls.sharedNext.right<=controls.viewport,'shared arrows stay within header');
         assert.ok(controls.prev.width>=38&&controls.next.width>=38);
         assert.ok(controls.prev.height>=34&&controls.next.height>=34);
         assert.equal(controls.prev.touch,'manipulation');assert.equal(controls.next.touch,'manipulation');
@@ -747,7 +750,7 @@ try {
     const live=board(revision,'とても新しい図'),old=board(revision-1,'指定された図');
     const id=await historyId(old);archives.set(id,{id,rev:String(revision-1),board:old});
     state.rev=revision;state.board=live;
-    const makeScreen=()=>newPage({width:900,height:650},{realSse:true});
+    const makeScreen=()=>newPage({width:1200,height:650},{realSse:true});
     const first=await makeScreen(),second=await makeScreen();
     try{
       for(const screen of [first,second]){
@@ -755,20 +758,67 @@ try {
       }
       const deadline=Date.now()+5000;while(displayClients.size!==2&&Date.now()<deadline)await new Promise(r=>setTimeout(r,25));
       assert.equal(displayClients.size,2);
-      const result=await fetch(base+'realtime',{method:'POST',body:JSON.stringify({action:'show_history',token:'dummy-view-token',id})});
-      assert.ok(result.ok);
+      const initialCursor=displayCursor;
+      await first.page.waitForFunction(()=>!document.querySelector('#shared-history-prev').disabled);
+      await first.page.click('#shared-history-prev');
       for(const screen of [first,second]){
         await waitText(screen.page,'指定された図');
         assert.equal(new URL(screen.page.url()).pathname,'/whiteboard/'+id);
         await statusIs(screen.page,'履歴表示中');
       }
+      assert.equal(displayCursor,initialCursor+1);
       assert.equal(state.rev,revision);assert.deepEqual(state.board,live);assert.equal(state.counts.writes,0);
       const fresh=await makeScreen();
       try{await fresh.page.goto(base+'#magic=dummy-magic-token');await waitText(fresh.page,'とても新しい図');}
       finally{await fresh.context.close();}
+      await first.page.waitForFunction(()=>document.querySelector('#history-next').parentElement.id==='stage');
       await first.page.click('#history-next');await waitText(first.page,'とても新しい図');
       assert.equal(await firstText(second.page),'指定された図');
+      assert.equal(displayCursor,initialCursor+1);
+      await second.page.click('#shared-history-next');
+      await waitText(second.page,'とても新しい図');
+      assert.equal(await firstText(first.page),'とても新しい図');
+      assert.equal(displayCursor,initialCursor+2);
+      await first.page.context().setOffline(true);
+      await first.page.waitForFunction(()=>document.querySelector('#shared-history-prev').disabled);
+      assert.equal(await first.page.locator('#history-prev').isEnabled(),true);
+      await first.page.context().setOffline(false);
     }finally{await first.context.close();await second.context.close();}
+  });
+
+  await check('端末移動ボタンはスマホ・タブレットの4通りの実際の余白か独立フッターに収まる',async()=>{
+    const originalBoard=state.board,originalRevision=state.rev;
+    try{for(const orientation of ['landscape','portrait'])for(const viewport of [{width:390,height:844},{width:844,height:390}]){
+      const revision=Math.max(Date.now(),state.rev+2);
+      const scene={...board(revision,'余白テスト'),orientation};
+      scene.objects=[text('title',30,30,300,40,'余白テスト')];
+      state.rev=revision;state.board=scene;
+      const {context,page:p}=await newPage(viewport);
+      try{
+        await p.goto(base+'#magic=dummy-magic-token');await waitText(p,'余白テスト');
+        await p.waitForFunction(()=>!document.querySelector('#history-prev').hidden);
+        const width=orientation==='landscape'?1200:675,height=orientation==='landscape'?675:1200;
+        const measure=()=>p.evaluate(({width,height})=>{
+          const stage=document.querySelector('#stage').getBoundingClientRect();
+          const fit=Math.min(stage.width/width,stage.height/height),gutter=(stage.width-width*fit)/2;
+          const right=stage.right-gutter,left=stage.left+gutter;
+          const a=document.querySelector('#history-prev'),b=document.querySelector('#history-next');
+          const ar=a.getBoundingClientRect(),br=b.getBoundingClientRect();
+          return {gutter,local: a.parentElement.id,localNext:b.parentElement.id,ar:{left:ar.left,right:ar.right,top:ar.top,bottom:ar.bottom,width:ar.width},br:{left:br.left,right:br.right,top:br.top,bottom:br.bottom,width:br.width},left,right,stageBottom:stage.bottom};
+        },{width,height});
+        let m=await measure();
+        const expected=m.gutter>=44? 'stage':'local-history-footer';
+        // The fallback itself can make the gutter slightly wider; do not
+        // insist on moving it back into a board that otherwise has no margin.
+        if(expected==='local-history-footer')assert.equal(m.local,expected);
+        assert.equal(m.local,m.localNext);
+        if(m.local==='stage'){
+          assert.ok(m.ar.right<=m.left+1&&m.br.left>=m.right-1);
+          assert.ok(m.ar.width>=44&&m.br.width>=44);
+        }else assert.ok(m.ar.top>=m.stageBottom-1&&m.br.top>=m.stageBottom-1);
+        if(process.env.WB_NAV_SCREENSHOT)await p.screenshot({path:process.env.WB_NAV_SCREENSHOT+'-'+orientation+'-'+viewport.width+'.png'});
+      }finally{await context.close();}
+    }}finally{state.board=originalBoard;state.rev=originalRevision;}
   });
 
   await check('バナー: iPhone幅で細く一段に収まり画面アイコンがはみ出さない',async()=>{

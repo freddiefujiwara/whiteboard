@@ -34,6 +34,7 @@ export function createBoardRenderer(env,root,layer){
  const canvas=new env.StaticCanvas('board',{...dimensions,backgroundColor:'#ffffff',renderOnAddRemove:false});
  const textLayer=createTextLayer(document,layer);
  let view={scale:1,left:0,top:0};
+ let navigationLayout=()=>{};
  let renderedObjects=new Map();
  let editingId=null,resizeEditor=null;
  const imageElements=new Map();
@@ -56,7 +57,9 @@ export function createBoardRenderer(env,root,layer){
   canvas.setDimensions({width,height});
   canvas.setViewportTransform([view.scale,0,0,view.scale,view.left,view.top]);
   render();
+  navigationLayout({width,height,left:view.left,boardWidth:dimensions.width,boardHeight:dimensions.height});
  }
+ function setNavigationLayout(callback){navigationLayout=callback;fit();}
 
  async function element(o){
   const common={left:o.x,top:o.y,originX:'left',originY:'top',objectCaching:false,selectable:false,evented:false,fill:o.color};
@@ -105,5 +108,5 @@ export function createBoardRenderer(env,root,layer){
   if(changed)fit();else render();
  }
 
- return {fit,element,layoutTextLayer,prepare,paint,setTextEditing};
+ return {fit,element,layoutTextLayer,prepare,paint,setTextEditing,setNavigationLayout};
 }

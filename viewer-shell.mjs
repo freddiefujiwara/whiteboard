@@ -5,15 +5,15 @@ import {startKeepAwake,initialKeepAwake} from './tv.mjs';
 // Sign-in state shared with the other screens and tabs.
 export function installSession(app){
  const {env,io,ui,view,address}=app;
- const showAuthed=()=>{for(const el of [ui.logout,ui.pptxSave,ui.editLink,ui.deleteButton,ui.prev,ui.next])el.hidden=false;};
+ const showAuthed=()=>{for(const el of [ui.logout,ui.pptxSave,ui.editLink,ui.deleteButton,ui.prev,ui.next,ui.sharedPrev,ui.sharedNext])el.hidden=false;};
  const session=createScreenSession(env,{
   show(next,reason){
    if(reason==='logout'||(!isLoggedIn(next)&&view.linked)){
-    view.linked=false;io.location.replace(address.page().href);
+    view.linked=false;app.refreshSharedArrows?.();io.location.replace(address.page().href);
    }else if(isLoggedIn(next)){
     if(view.linked&&(next.endpoint!==view.realtime.endpoint||next.viewToken!==view.realtime.viewToken)){io.location.reload();return;}
     ui.login.hidden=true;showAuthed();view.realtime=next;
-    if(!view.linked){view.linked=true;view.last=Date.now();app.startAuthed();}
+    if(!view.linked){view.linked=true;view.last=Date.now();app.refreshLocalLayout?.();app.startAuthed();}
    }else if(io.window.BOARD_ENDPOINT&&io.window.GOOGLE_CLIENT_ID)startLogin();
    else app.setStatus('未設定');
   },
