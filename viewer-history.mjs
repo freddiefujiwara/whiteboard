@@ -74,7 +74,9 @@ export function createViewerAddress(location,history){
   }
  }
  const sharePath=id=>{
-  const url=individual(id);
+  // A confirmed empty journal has no history ID. Return to the viewer root.
+  const url=id===null?page():individual(id);
+  url.search=location.search;
   url.searchParams.delete('id');url.searchParams.delete('v');
   return url.pathname+url.search;
  };

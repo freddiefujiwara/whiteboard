@@ -8,11 +8,11 @@ export function installSession(app){
  const showAuthed=()=>{for(const el of [ui.logout,ui.pptxSave,ui.editLink,ui.deleteButton,ui.prev,ui.next,ui.sharedPicker])el.hidden=false;};
  const session=createScreenSession(env,{
   show(next,reason){
-   if(reason==='logout'||(!isLoggedIn(next)&&view.linked)){
-    view.linked=false;app.refreshSharedPicker?.();io.location.replace(address.page().href);
+   if(reason==='logout'||(!isLoggedIn(next)&&(view.linked||app.transportAttempted))){
+    app.disposeTransport?.();view.linked=false;app.refreshSharedPicker?.();io.location.replace(address.page().href);
    }else if(isLoggedIn(next)){
-    if(view.linked&&(next.endpoint!==view.realtime.endpoint||next.viewToken!==view.realtime.viewToken)){io.location.reload();return;}
-    ui.login.hidden=true;showAuthed();view.realtime=next;
+    if(view.linked&&(next.endpoint!==view.realtime.endpoint||next.viewToken!==view.realtime.viewToken||next.sessionToken!==view.realtime.sessionToken)){app.disposeTransport?.();io.location.reload();return;}
+    ui.login.hidden=true;showAuthed();if(app.activateTransport){if(!view.linked)void app.activateTransport(next);return;}view.realtime=next;
     if(!view.linked){view.linked=true;view.last=Date.now();app.refreshLocalLayout?.();app.startAuthed();}
    }else if(io.window.BOARD_ENDPOINT&&io.window.GOOGLE_CLIENT_ID)startLogin();
    else app.setStatus('未設定');
@@ -66,8 +66,9 @@ export function installVersionCheck(app){
  }
  app.checkVersion=checkVersion;
  ui.update.addEventListener('click',()=>{
-  const next=app.address.page();
-  next.search=location.search;next.searchParams.delete('id');next.searchParams.set('v',String(Date.now()));
+  const unified=app.transportMode==='unified';
+  const next=unified?new URL(location.href):app.address.page();
+  next.search=location.search;if(!unified)next.searchParams.delete('id');next.searchParams.set('v',String(Date.now()));
   location.replace(next.href);
  });
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkVersion();});

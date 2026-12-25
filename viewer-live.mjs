@@ -112,13 +112,16 @@ export function installLiveFeed(app){
   }catch{view.errors++;if(!view.sseHealthy)app.setStatus(view.fallbackPreview?STATUS.fallback:STATUS.reconnecting);}
   finally{view.inFlight--;app.refreshSharedPicker?.();}
  };
+ let liveSource=null,liveRetry=null;
+ app.stopLegacyFeed=()=>{liveSource?.close();if(liveRetry!==null)io.clearTimeout(liveRetry);io.clearTimeout(view.timer);};
  app.connectSse=()=>{
-  if(!view.realtime?.endpoint)return;
+  if(!view.realtime?.endpoint||app.activateTransport&&!view.linked||app.legacyNetworkReady&&!app.legacyNetworkReady())return;
   const u=new URL(view.realtime.endpoint); u.pathname=u.pathname.replace(/\/?$/,'/events');
   u.searchParams.set('t',view.realtime.viewToken);
-  const es=new io.EventSource(u);
-  es.onopen=()=>{view.sseHealthy=true;app.setStatus(connectionStatus(view.historyMode,view.rev));app.refreshSharedPicker?.();};
+  const es=new io.EventSource(u);liveSource=es;
+  es.onopen=()=>{if(app.activateTransport&&!view.linked)return;view.sseHealthy=true;app.setStatus(connectionStatus(view.historyMode,view.rev));app.refreshSharedPicker?.();};
   es.onmessage=async ev=>{
+   if(app.activateTransport&&!view.linked)return;
    try{const j=JSON.parse(ev.data);
     if(j.action==='show_history'){await applyDisplay(j);return;}
     if(j.action==='history_updated'){await applyHistoryChange(j);return;}
@@ -127,6 +130,6 @@ export function installLiveFeed(app){
     if(await app.acceptBoard(j)){view.sseHealthy=true;app.setStatus(STATUS.live);app.reportTiming(view.rev,received,received,performance.now());}
    }catch{}
   };
-  es.onerror=()=>{view.sseHealthy=false;app.refreshSharedPicker?.();es.close();io.setTimeout(app.connectSse,3000);};
+  es.onerror=()=>{view.sseHealthy=false;app.refreshSharedPicker?.();es.close();if(!app.activateTransport||view.linked)liveRetry=io.setTimeout(app.connectSse,3000);};
  };
 }

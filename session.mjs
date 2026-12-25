@@ -147,7 +147,7 @@ export async function fetchNewestBuild(env,parse){
  if(!response.ok)return null;
  return parse(await response.text());
 }
-export function watchBuildVersion(env,{intervalMs=60000}={}){
+export function watchBuildVersion(env,{intervalMs=60000,canReload=()=>true}={}){
  const meta=env.document.querySelector('meta[name="whiteboard-build"]');
  const current=meta?.content;
  if(!isBuildVersion(current))return ()=>{};
@@ -157,7 +157,7 @@ export function watchBuildVersion(env,{intervalMs=60000}={}){
   checking=true;
   try{
    const newest=await fetchNewestBuild(env,text=>text.match(/name="whiteboard-build" content="([a-f0-9]{20})"/)?.[1]);
-   if(newest&&newest!==current&&!stopped){stopped=true;env.location.reload();}
+   if(newest&&newest!==current&&!stopped&&canReload()){stopped=true;env.location.reload();}
   }catch{}finally{checking=false;}
  };
  check();

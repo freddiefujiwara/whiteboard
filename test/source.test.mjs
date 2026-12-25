@@ -1231,3 +1231,195 @@ test('editing only hides the active Fabric text and restores cached objects on c
  renderer.setTextEditing('t',()=>resizes++);await draw();assert.equal(env.canvas.objects[1],text);assert.equal(text.visible,true);
  renderer.setTextEditing('missing');assert.equal(text.visible,true);renderer.setTextEditing(null);
 });
+
+// Production entry point mode dispatch: no legacy traffic before proof.
+test('verified journal viewer uses normal URL, local navigation, shared picker and generation-bound reads only',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {historyId}=await import('../history-sync.mjs');
+ const boards=[tb(1,'旧図'),tb(2,'最新図')],ids=['1'.repeat(64),'2'.repeat(64)],generation='a'.repeat(64),digest='b'.repeat(64),scope='c'.repeat(64),token='v'.repeat(40);
+ const rows=await Promise.all(boards.map(async(b,i)=>({id:ids[i],contentId:await historyId(b),version:1,order:i+1,board:b})));
+ const env=makeEnv({crypto:globalThis.crypto,navigator:{onLine:true,locks:{request:async(key,opts,fn)=>fn({name:key})}},storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:token})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ let cursor=0,display=null;const calls=[];
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);calls.push(j);
+  let result;
+  if(j.action==='transport_mode')result={ok:true,mode:'unified',generation,scope};
+  else if(j.action==='journal_read_view')result={ok:true,unified:true,generation,seq:2,digest,records:rows,latestId:ids[1],id:ids[1],contentId:rows[1].contentId,board:boards[1],displayCursor:cursor,...(display?{display}:{})};
+  else if(j.action==='history_get')result={ok:true,generation,seq:2,digest,entry:rows.find(r=>r.id===j.id)};
+  else if(j.action==='show_history'){display={action:'show_history',generation,id:j.id,cursor:++cursor};result={ok:true,...display};}
+  else throw Error('unexpected legacy action '+j.action);
+  return {ok:true,json:async()=>result};
+ };
+ const app=createApp(env);
+ await waitUntil(()=>texts(env)[0]==='最新図'&&env.es);
+ assert.equal(env.historyUrl,'/whiteboard/'+ids[1]);
+ assert.equal(env.els['edit-link'].href,'https://example.invalid/whiteboard/post/'+ids[1]);
+ assert.match(String(env.es.url),/g=a{64}/);
+ await app.navigateHistory(1);assert.equal(texts(env)[0],'旧図');assert.equal(calls.some(j=>j.action==='show_history'),false);
+ await waitUntil(()=>env.els['shared-picker'].disabled===false);
+ await app.navigateSharedHistory(ids[1]);assert.equal(texts(env)[0],'最新図');
+ assert.equal(calls.filter(j=>j.action==='show_history').length,1);
+ env.location.pathname='/whiteboard/'+ids[0];env.location.href='https://example.invalid'+env.location.pathname;
+ await app.openSnapshot();assert.equal(texts(env)[0],'旧図');
+ assert.ok(calls.filter(j=>j.action!=='transport_mode').every(j=>j.generation===generation));
+ assert.ok(!calls.some(j=>['read_view','publish_view','history_list','history_update','fallback_ack'].includes(j.action)));
+});
+
+test('unknown mode blocks old startup and stale login outcome cannot start either controller',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:'v'.repeat(40)})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ const actions=[];env.fetch=async(url,o)=>{actions.push(JSON.parse(o.body).action);return {ok:true,json:async()=>({ok:false,error:'unknown action'})};};
+ const app=createApp(env);await flush();
+ assert.equal(app.getState().linked,false);
+ assert.equal(env.els['delete-board'].disabled,true);
+ assert.equal(env.els['shared-picker'].disabled,true);
+ assert.equal(env.es,undefined);assert.deepEqual(actions,['transport_mode']);
+ await app.poll();assert.deepEqual(actions,['transport_mode']);
+});
+
+test('verified legacy activation stays compatible, revokes the active feed on logout, and ignores late SSE',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const scope='c'.repeat(64),token='v'.repeat(40);
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:token})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ const actions=[];
+ env.fetch=async(url,o)=>{
+  const j=JSON.parse(o.body);actions.push(j.action);
+  return {ok:true,json:async()=>j.action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1',board}};
+ };
+ const app=createApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
+ assert.equal(actions[0],'transport_mode');assert.ok(actions.includes('read_view'));
+ const stream=env.es;env.els.logout.listeners.click();await flush();
+ assert.equal(stream.closed,true);assert.equal(app.getState().linked,false);
+ const before=actions.length;await stream.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'late')})});
+ await app.poll();assert.equal(actions.length,before);assert.equal(app.getState().rev,'1');
+});
+
+test('logout during pending mode verification cannot activate either controller',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const scope='c'.repeat(64),token='v'.repeat(40);
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:token})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ let release;const gate=new Promise(r=>release=r);const actions=[];
+ env.fetch=async(url,o)=>{actions.push(JSON.parse(o.body).action);await gate;return {ok:true,json:async()=>({ok:true,mode:'legacy',generation:null,scope})};};
+ const app=createApp(env);env.els.logout.listeners.click();release();await flush();
+ assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);assert.deepEqual(actions,['transport_mode']);
+});
+
+// Production session epochs: stale results, legacy draft migration, and reload.
+test('mode proof delayed across logout is ignored even when the transport resolves despite cancellation',async()=>{
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'v'.repeat(40)})}});
+ let release;env.negotiateTransport=()=>new Promise(r=>release=r);
+ const app=createApp(env);env.els.logout.listeners.click();release({mode:'legacy'});await flush();
+ assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
+ assert.equal(app.draw(board),undefined);assert.equal(app.connectSse(),undefined);assert.equal(app.navigateHistory(1),undefined);assert.equal(app.navigateSharedHistory('x'),undefined);assert.equal(app.syncArchive(),undefined);assert.equal(app.openSnapshot(),undefined);assert.equal(app.reportTiming('1',1,1,1),undefined);
+});
+test('verified unified viewer holds old local drafts without replay, keeps individual URL on build refresh, and tears down on session change',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {historyId}=await import('../history-sync.mjs');
+ const generation='a'.repeat(64),scope='c'.repeat(64),token='v'.repeat(40),id='1'.repeat(64),b=tb(1,'保存済み'),contentId=await historyId(b);
+ const session={endpoint:'https://example.invalid/live',viewToken:token};
+ for(const verify of [async()=>[{steps:[{board:b}]}],async()=>{throw Error('disk');}]){
+  const env=makeEnv({crypto:globalThis.crypto,pathname:'/whiteboard/'+id,href:'https://example.invalid/whiteboard/'+id,build:'0'.repeat(20),navigator:{onLine:true,locks:{request:async(k,o,fn)=>fn({name:k})}},storage:{'wb-session':JSON.stringify(session)}});
+  env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;env.draftStore={list:verify};
+  const calls=[];
+  env.fetch=async(url,o)=>{
+   if(!o?.body)return {ok:true,text:async()=>'<meta name="whiteboard-build" content="'+ '1'.repeat(20)+'">'};
+   const j=JSON.parse(o.body);calls.push(j.action);
+   const result=j.action==='transport_mode'?{ok:true,mode:'unified',generation,scope}:{ok:true,unified:true,generation,seq:1,digest:'b'.repeat(64),records:[{id,contentId,version:1,order:1,board:b}],latestId:id,id,contentId,board:b,displayCursor:0};
+   return {ok:true,json:async()=>result};
+  };
+  createApp(env);await waitUntil(()=>texts(env)[0]==='保存済み'&&env.es);
+  assert.equal(env.els['delete-board'].disabled,true);assert.match(env.els['text-sync-status'].textContent,/旧方式/);
+  env.els['update-board'].listeners.click();assert.match(env.location.replaced,new RegExp('/whiteboard/'+id+'\\?v='));
+  env.storage.set('wb-session',JSON.stringify({...session,viewToken:'w'.repeat(40)}));env.window.listeners.storage({key:'wb-session'});await flush();
+  assert.equal(env.es.closed,true);assert.equal(env.location.reloads,1);assert.ok(!calls.some(x=>['history_update','journal_apply'].includes(x)));
+ }
+});
+test('late legacy SSE open/error and connect after logout do not schedule feed recovery',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const scope='c'.repeat(64),token='v'.repeat(40);
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ env.fetch=async(url,o)=>({ok:true,json:async()=>JSON.parse(o.body).action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1',board}});
+ const app=createApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
+ const stream=env.es;stream.onerror();assert.ok(env.timers.some(x=>x[1]===3000));
+ env.els.logout.listeners.click();await flush();const n=env.timers.length;
+ stream.onopen();stream.onerror();app.connectSse();assert.equal(env.timers.length,n);assert.equal(env.es,stream);
+});
+
+
+test('concurrent session restoration aborts older mode proof; unsupported mode never starts controller',async()=>{
+ const token='v'.repeat(40),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
+ const calls=[];env.negotiateTransport=(env,session,signal)=>new Promise(resolve=>calls.push({resolve,signal}));
+ const app=createApp(env);env.storage.set('wb-session',JSON.stringify({...session,viewToken:'w'.repeat(40)}));env.window.listeners.storage({key:'wb-session'});
+ assert.equal(calls.length,2);assert.equal(calls[0].signal.aborted,true);calls[0].resolve({mode:'legacy'});calls[1].resolve({mode:'unexpected'});await flush();
+ assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);assert.match(env.els.status.textContent,/停止/);
+});
+test('logout while old-draft index is checking cannot start unified viewer',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const generation='a'.repeat(64),scope='c'.repeat(64),token='v'.repeat(40);
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;let release,started;
+ const gate=new Promise(r=>release=r),entered=new Promise(r=>started=r);env.draftStore={list:async()=>{started();await gate;return [];}};
+ env.fetch=async()=>({ok:true,json:async()=>({ok:true,mode:'unified',generation,scope})});
+ const app=createApp(env);await entered;env.els.logout.listeners.click();release();await flush();
+ assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);
+});
+test('reauthentication received while disposed old controller remains in page reloads, never installs another feed',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ env.fetch=async(url,o)=>({ok:true,json:async()=>JSON.parse(o.body).action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1',board}});
+ const app=createApp(env);await waitUntil(()=>app.getState().rev==='1');const stream=env.es;
+ env.els.logout.listeners.click();env.storage.set('wb-session',JSON.stringify({...session,viewToken:'w'.repeat(40)}));env.window.listeners.storage({key:'wb-session'});await flush();
+ assert.equal(env.location.reloads,1);assert.equal(env.es,stream);assert.equal(stream.closed,true);
+});
+
+test('offline legacy reload is local-only until authenticated mode is reconfirmed; unified recovery reloads without a legacy request',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const scope='c'.repeat(64),generation='a'.repeat(64),token='v'.repeat(40),session={endpoint:'https://example.invalid/live',viewToken:token};
+ for(const recovered of ['legacy','unified']){
+  const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
+  env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+  let mode='legacy';const actions=[];
+  env.fetch=async(url,o)=>{
+   const action=JSON.parse(o.body).action;actions.push(action);
+   if(action==='transport_mode'){
+    if(mode==='offline')throw Error('offline');
+    return {ok:true,status:200,json:async()=>({ok:true,mode,generation:mode==='unified'?generation:null,scope})};
+   }
+   assert.equal(mode,'legacy','legacy transport is forbidden before positive proof');
+   return {ok:true,json:async()=>({ok:true,rev:'1',board})};
+  };
+  await negotiateProductionTransport(env,session);
+  actions.length=0;mode='offline';
+  const app=createApp(env);await waitUntil(()=>app.getState().linked);await flush();
+  assert.equal(env.es,undefined);assert.ok(actions.every(a=>a==='transport_mode'));
+  mode='frozen';await app.poll();assert.equal(env.es,undefined);assert.ok(actions.every(a=>a==='transport_mode'));
+  mode=recovered;await app.poll();
+  if(recovered==='legacy'){
+   await waitUntil(()=>app.getState().rev==='1'&&env.es);
+   assert.ok(actions.includes('read_view'));
+  }else{
+   await waitUntil(()=>env.location.reloads===1);
+   assert.equal(env.es,undefined);assert.ok(actions.every(a=>a==='transport_mode'));
+  }
+ }
+});
+
+test('unexpected refreshed offline proof stays local; calls before authorization cannot start network',async()=>{
+ const token='v'.repeat(40),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
+ env.AbortSignal=globalThis.AbortSignal;
+ let resolve;const gate=new Promise(r=>resolve=r);
+ let calls=0;env.negotiateTransport=async()=>++calls===1?gate:{mode:'unexpected'};
+ const app=createApp(env);
+ assert.equal(app.poll(),undefined);assert.equal(app.openSnapshot(),undefined);
+ resolve({mode:'legacy-offline'});await waitUntil(()=>app.getState().linked);await flush();
+ await app.poll();assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
+});

@@ -43,6 +43,83 @@ jobs:
     - name: Loopback CIT against actual pinned distributor (synthetic GAS only)
       timeout-minutes: 3
       run: npm run test:realtime-cit
+    - name: Checkout pinned generation-gated distributor (loopback only)
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/dotfiles
+        ref: 8185278f4fe7317fc94019dc3784fc3d8fd43974
+        path: .cit-unified-distributor
+        sparse-checkout: |
+          .bin/whiteboard-server.mjs
+          .bin/whiteboard-unified-server.mjs
+          .bin/whiteboard-transport-contract.mjs
+          prototype/whiteboard/unified-journal.mjs
+          prototype/whiteboard/durable-writer.mjs
+          prototype/whiteboard/chunked-bootstrap.mjs
+          prototype/whiteboard/cutover-rehearsal-admission.mjs
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Checkout pinned GAS adapter (synthetic VM only)
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/whiteboard-gas
+        ref: 8df17b11e4d414dc4cd7280238edce96c2be173d
+        path: .cit-unified-gas
+        sparse-checkout: |
+          Code.js
+          UnifiedJournal.js
+          UnifiedAdapter.js
+          JwtLibrary.js
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Unified normal-page browser CIT (synthetic data; no live endpoint)
+      timeout-minutes: 3
+      env:
+        WHITEBOARD_DOTFILES_CHECKOUT: ${{ github.workspace }}/.cit-unified-distributor
+        WHITEBOARD_GAS_ADAPTER_CHECKOUT: ${{ github.workspace }}/.cit-unified-gas
+        UNIFIED_PRODUCTION_FRONTEND_OUT: ${{ github.workspace }}/dist
+      run: npm run test:unified-production-cit
+    # Retain the earlier generation-gated fixture above independently.
+    # This second fixture pins the merged witnessed distributor and GAS projection.
+    - name: Checkout pinned witnessed distributor (loopback only)
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/dotfiles
+        ref: aa14ad40b233ee563fddbf4d1532555677e4e2ca
+        path: .cit-witness-distributor
+        sparse-checkout: |
+          .bin/whiteboard-server.mjs
+          .bin/whiteboard-unified-server.mjs
+          .bin/whiteboard-transport-contract.mjs
+          prototype/whiteboard/unified-journal.mjs
+          prototype/whiteboard/chunked-bootstrap.mjs
+          prototype/whiteboard/durable-writer.mjs
+          prototype/whiteboard/cutover-rehearsal-admission.mjs
+          prototype/whiteboard/production-witness.mjs
+          prototype/whiteboard/witnessed-writer.mjs
+          prototype/whiteboard/durable-witness-authority.mjs
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Checkout pinned witnessed GAS adapter (synthetic VM only)
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/whiteboard-gas
+        ref: 70f901aa673e328b0b76e8f2e12421263bb2a22c
+        path: .cit-witness-gas
+        sparse-checkout: |
+          Code.js
+          UnifiedJournal.js
+          UnifiedAdapter.js
+          JwtLibrary.js
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Witnessed normal-page browser CIT (synthetic three-party fallback)
+      timeout-minutes: 3
+      env:
+        WHITEBOARD_WITNESS_DOTFILES_CHECKOUT: ${{ github.workspace }}/.cit-witness-distributor
+        WHITEBOARD_WITNESS_GAS_CHECKOUT: ${{ github.workspace }}/.cit-witness-gas
+        UNIFIED_PRODUCTION_FRONTEND_OUT: ${{ github.workspace }}/dist
+      run: npm run test:unified-witness-cit
     - name: Build staging variant into dist/staging
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
