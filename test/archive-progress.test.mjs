@@ -45,3 +45,43 @@ test('authoritative list removes deleted or changed thumbnail even if following 
  assert.deepEqual([...f.view.sharedArchiveIds],[a.id]);
  assert.ok(!(await f.historyStore.list()).some(e=>e.remoteId===b.id));
 });
+
+test('refresh does not temporarily empty a shared picker during live digest',async()=>{
+ const {installLocalHistory}=await import('../viewer-archive.mjs');
+ const a=await record('live',3),f=fixture([]);
+ f.view.liveBoard=a.board;f.view.currentBoard=a.board;f.view.rev=a.rev;
+ f.view.sharedChoices=[{id:a.id,contentId:a.id,board:a.board}];
+ let finish;
+ const gate=new Promise(r=>{finish=r;});
+ const button=()=>({setAttribute(){}});
+ const rendered=[];
+ Object.assign(f.app,{ui:{prev:button(),next:button()},env:{crypto:{subtle:{digest:async(...args)=>{await gate;return globalThis.crypto.subtle.digest(...args);}}}},refreshSharedPicker:()=>rendered.push(f.view.sharedChoices.map(c=>c.id))});
+ installLocalHistory(f.app);
+ const pending=f.app.refreshArrows();
+ await new Promise(r=>setImmediate(r));
+ const before=rendered.slice();
+ finish();await pending;await new Promise(r=>setImmediate(r));
+ assert.ok(before.every(ids=>ids.length>0),'must not close a currently open picker');
+ assert.deepEqual(rendered.at(-1),[a.id]);
+});
+
+test('delayed live digest does not publish a superseded picker render',async()=>{
+ const {installLocalHistory}=await import('../viewer-archive.mjs');
+ const a=await record('old',1),b=await record('new',2);
+ for(const change of ['entries','board']){
+  const f=fixture([]);
+  f.view.liveBoard=a.board;f.view.currentBoard=a.board;f.view.rev=a.rev;
+  f.view.sharedChoices=[{id:a.id,contentId:a.id,board:a.board}];
+  let release,entered;
+  const gate=new Promise(r=>{release=r;}),started=new Promise(r=>{entered=r;});
+  const button=()=>({setAttribute(){}});
+  let renders=0;
+  Object.assign(f.app,{ui:{prev:button(),next:button()},env:{crypto:{subtle:{digest:async(...args)=>{entered();await gate;return globalThis.crypto.subtle.digest(...args);}}}},refreshSharedPicker:()=>{renders++;}});
+  installLocalHistory(f.app);
+  const pending=f.app.refreshArrows();await started;
+  if(change==='entries')f.view.entries=[];
+  else f.view.liveBoard=b.board;
+  release();await pending;
+  assert.equal(renders,0);
+ }
+});

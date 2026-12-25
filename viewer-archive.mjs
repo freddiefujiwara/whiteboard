@@ -27,18 +27,15 @@ export function installLocalHistory(app){
   const {entries,index,liveEntry}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId,knownLiveId);
   view.entries=entries;view.index=index;view.liveEntry=liveEntry;
   showHistoryArrows(ui.prev,ui.next,entries,index);
-  view.sharedChoices=sharedHistoryChoices(entries,liveEntry,knownLiveId,view.sharedArchiveIds);
-  app.refreshSharedPicker?.();
-  // Resolve the current raw live ID without delaying the local controls.
+  // Resolve the live ID after updating local controls, but do not publish
+  // an intermediate empty list that would close an open shared picker.
   // A newer draw invalidates this asynchronous thumbnail candidate.
   if(!liveId&&board&&app.historyEnabled&&view.liveBoard===board){
-   void historyId(board,app.env.crypto).catch(()=>null).then(id=>{
-    if(view.entries===entries&&view.liveBoard===board){
-     view.sharedChoices=sharedHistoryChoices(entries,liveEntry,id,view.sharedArchiveIds);
-     app.refreshSharedPicker?.();
-    }
-   });
-  }
+   const id=await historyId(board,app.env.crypto).catch(()=>null);
+   if(view.entries!==entries||view.liveBoard!==board)return;
+   view.sharedChoices=sharedHistoryChoices(entries,liveEntry,id,view.sharedArchiveIds);
+  }else view.sharedChoices=sharedHistoryChoices(entries,liveEntry,knownLiveId,view.sharedArchiveIds);
+  app.refreshSharedPicker?.();
  };
 }
 
