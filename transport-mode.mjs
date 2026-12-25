@@ -18,29 +18,38 @@ const remembered=(storage,authority)=>{
  if(!hex(saved?.generation)||!opaque(saved.scope))throw Error('保存された通信世代を確認できません');
  return saved;
 };
+function waitForRetry(signal){
+ return new Promise((resolve,reject)=>{
+  const canceled=()=>{clearTimeout(timer);reject(Error('通信を中止しました'));};
+  const timer=setTimeout(()=>{signal?.removeEventListener('abort',canceled);resolve();},350);
+  signal?.addEventListener('abort',canceled,{once:true});
+ });
+}
 export async function negotiateProductionTransport(env,session,signal,{allowOfflineLegacy=false,retryTransient=false}={}){
  const authority=env.window.BOARD_ENDPOINT,page=new URL(env.location?.href??'https://invalid.invalid/');
  if(!session?.endpoint||session.endpoint===authority||!session.viewToken||!validEndpoint(authority,page)||!validEndpoint(session.endpoint,page)||session.authority&&session.authority!==authority)throw Error('認証済み通信先を確認できません');
- async function query(url,timeout){
-  for(let attempt=0;;attempt++){
-   const timed=env.AbortSignal.timeout(timeout);
-   let res;
-   try{res=await jsonPost(env.fetch,url,{action:'transport_mode',token:session.viewToken},{signal:signal?AbortSignal.any([signal,timed]):timed});}
-   catch(e){if(signal?.aborted)throw Error('通信を中止しました');return null;}
-   if([502,503,504].includes(res.status))return null;
-   const data=await res.json();
-   if(signal?.aborted)throw Error('通信を中止しました');
-   // GAS can briefly hold its script lock while synchronizing. Only retry
-   // the read-only capability probe; never retry rejected writes or relax
-   // the mode, generation, or scope checks.
-   if(res.ok&&data?.ok===false&&data.error==='busy'&&attempt<2){
-    await new Promise(resolve=>setTimeout(resolve,350));
-    if(signal?.aborted)throw Error('通信を中止しました');
-    continue;
-   }
-   if(!res.ok||data?.ok!==true||!opaque(data.scope)||!['legacy','unified','frozen'].includes(data.mode)||!(data.mode==='unified'?hex(data.generation):data.generation===null))throw Error('通信方式を確認できません');
-   return data;
+ async function query(url,timeout,attempt=0){
+  if(signal?.aborted)throw Error('通信を中止しました');
+  const timed=env.AbortSignal.timeout(timeout);
+  let res;
+  try{res=await jsonPost(env.fetch,url,{action:'transport_mode',token:session.viewToken},{signal:signal?AbortSignal.any([signal,timed]):timed});}
+  catch{/* A failed fetch leaves no response to validate. */}
+  if(signal?.aborted)throw Error('通信を中止しました');
+  // Share the existing busy retry budget with brief startup network failures.
+  // Authenticated refusals and invalid capability data are never retried.
+  if(!res||[502,503,504].includes(res.status)){
+   if(!retryTransient||attempt>=2)return null;
+   await waitForRetry(signal);
+   return query(url,Math.min(timeout,6000),attempt+1);
   }
+  const data=await res.json();
+  if(signal?.aborted)throw Error('通信を中止しました');
+  if(res.ok&&data?.ok===false&&data.error==='busy'&&attempt<2){
+   await waitForRetry(signal);
+   return query(url,timeout,attempt+1);
+  }
+  if(!res.ok||data?.ok!==true||!opaque(data.scope)||!['legacy','unified','frozen'].includes(data.mode)||!(data.mode==='unified'?hex(data.generation):data.generation===null))throw Error('通信方式を確認できません');
+  return data;
  }
  const data=await query(authority,30000);
  if(!data){
