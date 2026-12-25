@@ -1423,3 +1423,19 @@ test('unexpected refreshed offline proof stays local; calls before authorization
  resolve({mode:'legacy-offline'});await waitUntil(()=>app.getState().linked);await flush();
  await app.poll();assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
 });
+
+test('leaving the viewer during an initial busy retry cancels it without enabling any controls',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:'v'.repeat(40)})}});
+ env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ const actions=[];
+ env.fetch=async(url,opts)=>{actions.push(JSON.parse(opts.body).action);return Response.json({ok:false,error:'busy'});};
+ const app=createApp(env);await new Promise(resolve=>setTimeout(resolve,20));
+ assert.equal(env.els.status.textContent,'通信方式確認中');
+ assert.equal(env.els['edit-link'].hidden,true);
+ assert.equal(env.els['delete-board'].disabled,true);
+ env.window.listeners.pagehide({persisted:true});
+ env.window.listeners.pagehide({persisted:false});
+ await new Promise(resolve=>setTimeout(resolve,425));
+ assert.deepEqual(actions,['transport_mode']);assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);
+});
