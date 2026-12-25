@@ -77,6 +77,7 @@ export function installArchive(app){
  });
  // A figure deleted elsewhere while on screen gives way to the live board.
  const onDeleted=id=>app.enqueue(async()=>{
+  view.sharedArchiveIds.delete(id);
   if(view.currentId===id&&view.liveBoard&&(view.currentArchiveId||!sameBoard(view.currentBoard,view.liveBoard))){
    await app.showLive();
    view.historyMode=false;app.setStatus(STATUS.live);
@@ -104,9 +105,9 @@ export function installArchive(app){
   syncing=true;
   try{
    if(!address.route.id||!view.historyMode)await reconcile().catch(()=>{});
-   await app.historySaved();const remote=await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated);view.sharedArchiveIds=new Set(remote.map(e=>e.id));await app.refreshArrows();
+   await app.historySaved();await syncHistoryRound(app.historyStore,app.historyRequest,onDeleted,onUpdated,async ids=>{view.sharedArchiveIds=new Set(ids);await app.refreshArrows();});
   }
-  catch{view.sharedArchiveIds=new Set();await app.refreshArrows();}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
+  catch{await app.refreshArrows();}finally{syncing=false;const immediate=refreshRequested;refreshRequested=false;app.scheduleArchive(immediate?0:15000);}
  };
  app.fetchSnapshot=async id=>{
   const r=await app.historyRequest('history_get',{id});
