@@ -199,3 +199,40 @@ test('journal post with unresponsive distributor and GAS retains local operation
  const p=createJournalPost(f.env,session,proof,()=>{});const result=await p.submit('publish',{board:b});
  assert.equal(result.pending.status,'local');assert.equal(result.label,'端末保存済・配信待ち');assert.equal(p.status().pending.op.opId,result.pending.op.opId);
 });
+
+test('startup retries transient network and gateway failures within the existing two-retry budget',async()=>{
+ const {env}=fixture('unified',generation),calls=[];
+ const confirmed=()=>Response.json({ok:true,mode:'unified',generation,scope});
+ env.fetch=async(url,opts)=>{
+  calls.push(url);assert.equal(JSON.parse(opts.body).action,'transport_mode');
+  if(calls.length===1)throw Error('network');
+  if(calls.length===2)return new Response(null,{status:502});
+  if(calls.length===4)return new Response(null,{status:504});
+  return confirmed();
+ };
+ assert.equal((await negotiateProductionTransport(env,session,undefined,{retryTransient:true})).mode,'unified');
+ assert.deepEqual(calls,[authority,authority,authority,session.endpoint,session.endpoint]);
+ calls.length=0;
+ env.fetch=async url=>{calls.push(url);return calls.length===1?Response.json({ok:false,error:'busy'}):new Response(null,{status:503});};
+ await assert.rejects(negotiateProductionTransport(env,session,undefined,{retryTransient:true}),/通信方式/);
+ assert.deepEqual(calls,[authority,authority,authority]);
+});
+test('opt-in startup retry does not repeat rejected or malformed capability responses',async()=>{
+ const {env}=fixture('unified',generation);
+ for(const response of [()=>Response.json({ok:false,error:'forbidden'},{status:403}),()=>Response.json({ok:false,error:'forbidden'}),()=>Response.json({ok:true,mode:'frozen',generation:null,scope}),()=>Response.json({ok:true,mode:'unified',generation,scope:'invalid'}),()=>new Response('<html>invalid</html>')]){
+  const calls=[];env.fetch=async url=>{calls.push(url);return response();};
+  await assert.rejects(negotiateProductionTransport(env,session,undefined,{retryTransient:true}));
+  assert.deepEqual(calls,[authority]);
+ }
+ const controller=new AbortController(),calls=[];
+ env.fetch=async url=>{calls.push(url);controller.abort();return new Response(null,{status:503});};
+ await assert.rejects(negotiateProductionTransport(env,session,controller.signal,{retryTransient:true}),/中止/);
+ await assert.rejects(negotiateProductionTransport(env,session,controller.signal,{retryTransient:true}),/中止/);
+ assert.deepEqual(calls,[authority]);
+ const networkAbort=new AbortController();
+ env.fetch=async()=>{networkAbort.abort();throw Error('aborted');};
+ await assert.rejects(negotiateProductionTransport(env,session,networkAbort.signal,{retryTransient:true}),/中止/);
+ const bodyAbort=new AbortController();
+ env.fetch=async()=>({ok:true,async json(){bodyAbort.abort();return {ok:true,mode:'unified',generation,scope};}});
+ await assert.rejects(negotiateProductionTransport(env,session,bodyAbort.signal,{retryTransient:true}),/中止/);
+});

@@ -66,7 +66,7 @@ export function createPostApp(env){
   const cancel=new AbortController();modeAbort=cancel;
   const requireEpoch=()=>{if(epoch!==modeEpoch||cancel.signal.aborted)throw Error('セッションが変わりました');};
   try{
-   const mode=await env.negotiateTransport(env,next,cancel.signal);
+   const mode=await env.negotiateTransport(env,next,cancel.signal,{retryTransient:true});
    requireEpoch();
    if(mode.mode==='legacy'){
     fetch=(url,o)=>{cancel.signal.throwIfAborted();return rawFetch(url,{...o,signal:globalThis.AbortSignal.any([o.signal,cancel.signal])});};

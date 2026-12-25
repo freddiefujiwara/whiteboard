@@ -1422,3 +1422,28 @@ test('unexpected refreshed offline proof stays local; calls before authorization
  resolve({mode:'legacy-offline'});await waitUntil(()=>app.getState().linked);await flush();
  await app.poll();assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
 });
+
+test('leaving the viewer cancels a pending network retry without enabling controls',async()=>{
+ const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:'v'.repeat(40)})}});
+ let signal;
+ env.negotiateTransport=(env,session,currentSignal,opts)=>{
+  signal=currentSignal;
+  return negotiateProductionTransport(env,session,signal,opts);
+ };
+ env.AbortSignal=globalThis.AbortSignal;
+ const actions=[];
+ env.fetch=async(url,opts)=>{actions.push(JSON.parse(opts.body).action);return new Response(null,{status:503});};
+ const app=createApp(env);await flush();
+ assert.equal(env.els.status.textContent,'通信方式確認中');
+ assert.equal(env.els['edit-link'].hidden,true);
+ assert.equal(env.els['delete-board'].disabled,true);
+ env.window.listeners.pagehide({persisted:true});
+ assert.equal(signal.aborted,false);
+ env.window.listeners.pagehide({persisted:false});
+ assert.equal(signal.aborted,true);
+ await new Promise(resolve=>setTimeout(resolve,400));
+ assert.deepEqual(actions,['transport_mode']);
+ assert.equal(app.getState().linked,false);
+ assert.equal(env.es,undefined);
+});

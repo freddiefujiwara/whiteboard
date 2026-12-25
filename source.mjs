@@ -90,13 +90,14 @@ export function createApp(env){
   app.setStatus=text=>{ui.status.textContent=text;};
   let ticket=0,negotiation=null,mode=null;
   app.disposeTransport=()=>{ticket++;negotiation?.abort();view.linked=false;};
+  window.addEventListener('pagehide',event=>{if(!event.persisted)app.disposeTransport();});
   app.activateTransport=async next=>{
    if(mode){io.location.reload();return;}
    app.transportAttempted=true;const my=++ticket;negotiation?.abort();const cancel=new AbortController();negotiation=cancel;
    view.linked=false;app.setStatus('通信方式確認中');
    ui.deleteButton.disabled=true;ui.prev.disabled=true;ui.next.disabled=true;ui.sharedPicker.disabled=true;ui.editLink.hidden=true;ui.pptxSave.disabled=true;
    try{
-    const verified=await env.negotiateTransport(env,next,cancel.signal,{allowOfflineLegacy:true});
+    const verified=await env.negotiateTransport(env,next,cancel.signal,{allowOfflineLegacy:true,retryTransient:true});
     if(my!==ticket||cancel.signal.aborted)return;
     if(verified.mode==='legacy'||verified.mode==='legacy-offline'){
      // Cached legacy mode can start the local-draft UI only. Every network
