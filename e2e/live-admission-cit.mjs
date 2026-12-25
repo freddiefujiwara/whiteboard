@@ -14,8 +14,9 @@ import {historyId} from '../history-sync.mjs';
 import {canonicalBoard} from '../board.mjs';
 
 const scripts={
- 'whiteboard-server.mjs':'8718d66acb0ec16ee7cbfbbb6f86720d5e65be055121e112d0d0b6bc0c8b619d',
+ 'whiteboard-server.mjs':'8b846824a485beade80d4d117ccb945eb4d3f1b092156832b5760e9f4f9b3fa4',
  'whiteboard-history-queue.mjs':'c22e15353fd4b957f62df09f170dfa8d023d0058762431439097ab6a52612cf7',
+ 'whiteboard-transport-contract.mjs':'78bb8caa05acd560c700e367c76e38b1e12e0ec0803dc765ec3cb2b4346e2f1a',
 };
 const directory=process.env.WHITEBOARD_DISTRIBUTOR_CHECKOUT;
 const gasDirectory=process.env.WHITEBOARD_GAS_CHECKOUT;
@@ -27,10 +28,11 @@ const sources=await Promise.all(Object.entries(scripts).map(async([name,digest])
  return [name,bytes];
 }));
 
+const SCOPE='b'.repeat(64);
 const KEY='synthetic-write-key-'.repeat(3),VIEW='synthetic-view-token-'.repeat(3),MAGIC='synthetic-magic-token-'.repeat(3);
 const board=title=>canonicalBoard({schema:1,demo:true,objects:[{id:'title',type:'text',x:80,y:100,w:1000,h:40,color:'#111111',text:title}]});
 const initial=board('local CIT initial live'),historical=board('local CIT archived original');
-const values={SYNTHETIC_DEMO_ENABLED:'true',BOARD_JSON_FILE_ID:'seed',BOARD_WRITE_KEY:'synthetic-other-post-key-'.repeat(3),HISTORY_RESTORE_KEY:KEY,VIEW_TOKEN:VIEW,MAGIC_TOKEN:MAGIC,board_meta:JSON.stringify({rev:String(Date.now()),chunks:1}),board_chunk_0:JSON.stringify(initial)};
+const values={TRANSPORT_SCOPE:SCOPE,SYNTHETIC_DEMO_ENABLED:'true',BOARD_JSON_FILE_ID:'seed',BOARD_WRITE_KEY:'synthetic-other-post-key-'.repeat(3),HISTORY_RESTORE_KEY:KEY,VIEW_TOKEN:VIEW,MAGIC_TOKEN:MAGIC,board_meta:JSON.stringify({rev:String(Date.now()),chunks:1}),board_chunk_0:JSON.stringify(initial)};
 const files=new Map();let allocated=0,held=false;
 const owner={getEmail:()=> 'owner@example.invalid'};
 const privateResource=(extra={})=>({isTrashed:()=>!!extra.trashed,getSharingAccess:()=> 'PRIVATE',getViewers:()=>[],getEditors:()=>[],getOwner:()=>owner,...extra});
@@ -40,9 +42,13 @@ const folder=privateResource({getId:()=> 'folder',createFile:(name,raw,mime)=>{
 }});
 const props={getProperty:k=>values[k],setProperties:o=>Object.assign(values,o)};
 const ctx=vm.createContext({ContentService:{MimeType:{JSON:'json'},createTextOutput:s=>({setMimeType:()=>JSON.parse(s)})},PropertiesService:{getScriptProperties:()=>props},DriveApp:{Access:{PRIVATE:'PRIVATE'},createFolder:()=>folder,getFolderById:()=>folder,getFileById:id=>files.get(id)},Utilities:{getUuid:randomUUID,DigestAlgorithm:{SHA_256:'sha'},Charset:{UTF_8:'UTF-8'},computeDigest:(_,s)=>[...createHash('sha256').update(s).digest()].map(x=>x>127?x-256:x)},LockService:{getScriptLock:()=>{let owned=false;return {tryLock:()=>{if(held)return false;held=owned=true;return true;},hasLock:()=>owned,releaseLock:()=>{assert.equal(owned,true);held=owned=false;}};}}});
-const gasSource=await readFile(path.join(gasDirectory,'Code.js'));
-assert.equal(createHash('sha256').update(gasSource).digest('hex'),'af470af3a7b819e84ad0217607a68d409e4c76ff99889247b1659b68d270089f','unexpected GAS source; refuse to execute');
-new vm.Script(gasSource.toString('utf8')).runInContext(ctx);
+const gasSources={
+ 'Code.js':'0090213a023a99e8051d4cd1c1b0c448ae50ba2040d57ec8ebf7cc75a85cffc0',
+ 'UnifiedAdapter.js':'b9a390be01aaaa2afeeff4ef0591821b36958cf0a17ac9d7ffa59ad2dc7583d7',
+ 'UnifiedJournal.js':'4b24d476fc6e3492fc79e4d2bb7c41f2a2c83b60d54cf3a4fdf738f5a75aedb1',
+ 'JwtLibrary.js':'80ec32b73496d51270251f8d108d970b985200747d77a055218b76a19f75d71b',
+};
+for(const [name,digest] of Object.entries(gasSources)){const source=await readFile(path.join(gasDirectory,name));assert.equal(createHash('sha256').update(source).digest('hex'),digest,'unexpected GAS source; refuse to execute');new vm.Script(source.toString('utf8'),{filename:name}).runInContext(ctx);}
 const gas=body=>ctx.doPost({postData:{contents:JSON.stringify(body)}});
 const prior=[];
 for(let i=0;i<18;i++){
@@ -155,7 +161,7 @@ try{
  const probe=createServer();await listen(probe,8911);await new Promise(resolve=>probe.close(resolve));
  server=serve();const port=await listen(server,0);base=`http://127.0.0.1:${port}/`;
  child=spawn(process.execPath,[path.join(code,'whiteboard-server.mjs')],{
-  env:{HOME,PATH:process.env.PATH??'',WHITEBOARD_HISTORY_ENDPOINT:base+'gas',NO_PROXY:'127.0.0.1,localhost'},
+  env:{HOME,PATH:process.env.PATH??'',WHITEBOARD_HISTORY_ENDPOINT:base+'gas',WHITEBOARD_TRANSPORT_SCOPE:SCOPE,NO_PROXY:'127.0.0.1,localhost'},
   stdio:['ignore','pipe','pipe'],
  });
  let ready=false,output='';

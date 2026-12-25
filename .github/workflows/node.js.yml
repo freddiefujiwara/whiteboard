@@ -33,11 +33,12 @@ jobs:
       uses: actions/checkout@v7
       with:
         repository: freddiefujiwara/dotfiles
-        ref: 8df1e7cba4822e11827dc5469a34b1eefe3dc30d
+        ref: aa14ad40b233ee563fddbf4d1532555677e4e2ca
         path: .cit-distributor
         sparse-checkout: |
           .bin/whiteboard-server.mjs
           .bin/whiteboard-history-queue.mjs
+          .bin/whiteboard-transport-contract.mjs
         sparse-checkout-cone-mode: false
         persist-credentials: false
     - name: Loopback CIT against actual pinned distributor (synthetic GAS only)

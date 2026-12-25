@@ -13,11 +13,12 @@ import {historyId} from '../history-sync.mjs';
 import {canonicalBoard} from '../board.mjs';
 
 const scripts={
- 'whiteboard-server.mjs':'ea1f4838d6de51bb72a0b73569ad1a7b5e2bc06b086a194edd7dcf6ca1e2a4ad',
+ 'whiteboard-server.mjs':'8b846824a485beade80d4d117ccb945eb4d3f1b092156832b5760e9f4f9b3fa4',
  'whiteboard-history-queue.mjs':'c22e15353fd4b957f62df09f170dfa8d023d0058762431439097ab6a52612cf7',
+ 'whiteboard-transport-contract.mjs':'78bb8caa05acd560c700e367c76e38b1e12e0ec0803dc765ec3cb2b4346e2f1a',
 };
 const directory=process.env.WHITEBOARD_DISTRIBUTOR_CHECKOUT||'.cit-distributor';
-// Exact source from dotfiles #64 merge 8df1e7cba4822e11827dc5469a34b1eefe3dc30d.
+// Exact source from dotfiles #76 merge aa14ad40b233ee563fddbf4d1532555677e4e2ca.
 // Reject a modified or floating checkout BEFORE starting any child process.
 const sources=await Promise.all(Object.entries(scripts).map(async([name,digest])=>{
  const bytes=await readFile(path.join(directory,'.bin',name));
@@ -25,6 +26,7 @@ const sources=await Promise.all(Object.entries(scripts).map(async([name,digest])
  return [name,bytes];
 }));
 const HOME=await mkdtemp(path.join(tmpdir(),'whiteboard-realtime-cit-'));
+const SCOPE='b'.repeat(64);
 const KEY='synthetic-write-key-'.repeat(3),VIEW='synthetic-view-token-'.repeat(3),MAGIC='synthetic-magic-token-'.repeat(3);
 const board=title=>canonicalBoard({schema:1,demo:true,objects:[{id:'title',type:'text',x:80,y:100,w:1000,h:40,color:'#111111',text:title}]});
 const initial=board('local CIT initial live'),historical=board('local CIT archived original');
@@ -37,6 +39,7 @@ async function archiveRequest(body,base){
  if(body.action==='magic')return body.token===MAGIC?{ok:true,endpoint:base+'realtime',viewToken:VIEW}:{ok:false,error:'forbidden'};
  if(body.action==='render_timing')return {ok:true}; // local-only telemetry sink
  if(body.token!==VIEW)return {ok:false,error:'forbidden'};
+ if(body.action==='transport_mode')return {ok:true,mode:'legacy',scope:SCOPE,generation:null};
  if(body.action==='fallback_get')return {ok:true,pending:null};
  if(body.action==='history_list')return {ok:true,entries:[...archive.values()].map(metadata).sort((a,b)=>Number(b.rev)-Number(a.rev)),deletedIds:(body.knownIds??[]).filter(id=>deleted.has(id))};
  if(body.action==='history_get'){
@@ -156,7 +159,7 @@ try{
  const probe=createServer();await listen(probe,8911);await new Promise(resolve=>probe.close(resolve));
  server=serve();const port=await listen(server,0);base=`http://127.0.0.1:${port}/`;
  child=spawn(process.execPath,[path.join(code,'whiteboard-server.mjs')],{
-  env:{HOME,PATH:process.env.PATH??'',WHITEBOARD_HISTORY_ENDPOINT:base+'gas',NO_PROXY:'127.0.0.1,localhost'},
+  env:{HOME,PATH:process.env.PATH??'',WHITEBOARD_HISTORY_ENDPOINT:base+'gas',WHITEBOARD_TRANSPORT_SCOPE:SCOPE,NO_PROXY:'127.0.0.1,localhost'},
   stdio:['ignore','pipe','pipe'],
  });
  let ready=false,output='';
@@ -206,10 +209,15 @@ try{
  // Historical content notifications are emitted before the distributor's
  // durable outgoing GAS save completes. Hold the synthetic GAS response to
  // prove that waiting for storage is not the delivery critical path.
+ const historyConnections={a:screenState.a.connections,b:screenState.b.connections};
  for(const viewer of [one,two]){
   await viewer.page.goto(base+'whiteboard/'+historicalId+'#magic='+MAGIC,{waitUntil:'domcontentloaded'});
   await waitText(viewer.page,historical.objects[0].text);
  }
+ // Rendering a cached history is independent of the new auth/mode/SSE
+ // handshake after navigation. Wait for a fresh stream in both contexts
+ // before injecting the history event; otherwise this is a timing race.
+ await until(()=>Object.entries(screenState).every(([name,s])=>s.connections>historyConnections[name]&&s.streams.size>0),'both navigated history viewers must reconnect SSE');
  const pre=await post({action:'read_view',token:VIEW});
  await post({action:'history_get',token:VIEW,id:historicalId,edit:true});
  holdWrite=true;writeGate=new Promise(resolve=>{releaseWrite=resolve;});

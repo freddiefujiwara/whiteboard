@@ -86,7 +86,7 @@ WHITEBOARD_WITNESS_DOTFILES_CHECKOUT=/path/to/dotfiles WHITEBOARD_WITNESS_GAS_CH
 
 ### 独立リアルタイムCIT（通常CI）
 
-`npm run test:realtime-cit` はWhiteboardの実ブラウザと実配信サーバーをloopback内で接続します。dotfiles #64のマージコミット `8df1e7cba4822e11827dc5469a34b1eefe3dc30d` の配信サーバー・キュー2ファイルだけを固定checkoutし、実行前にSHA-256を照合します。GASは合成データのみのローカル代替で、テスト用HOME・鍵・一時ポートを使い、本番や共有ステージングに接続しません（配信サーバーは固定8911のため使用中なら中断）。
+`npm run test:realtime-cit` はWhiteboardの実ブラウザと実配信サーバーをloopback内で接続します。dotfiles #76のマージコミット `aa14ad40b233ee563fddbf4d1532555677e4e2ca` の配信サーバー・キュー・通信契約3ファイルだけを固定checkoutし、実行前にSHA-256を照合します。GASは合成データのみのローカル代替で、共通識別子によるlegacy通信確認を含め、テスト用HOME・鍵・一時ポートを使い、本番や共有ステージングに接続しません（配信サーバーは固定8911のため使用中なら中断）。
 
 2画面でポーリングを止めてSSEだけの描画を確認し、一画面のSSE接続を切断してキャッシュ保持・ポーリング回復・SSE再接続を検証します。実配信サーバーの同一投稿再送でrevが変わらないこと、履歴保存先の応答を止めてもSSEが先に届き、復帰後に履歴が保存され、ライブ版が変わらないことも確認します。ログの時間はローカル試験上の観測値で、本番遅延の測定値ではありません。実ステージングGASの10系統と独立リアルタイムCITの1系統は別の検証経路です。
 
@@ -128,7 +128,7 @@ WHITEBOARD_WITNESS_DOTFILES_CHECKOUT=/path/to/dotfiles WHITEBOARD_WITNESS_GAS_CH
 
 ```sh
 npm run build
-# 実装に対応する dotfiles と whiteboard-gas のローカルチェックアウトを明示
+# dotfiles #76 (aa14ad40...) と whiteboard-gas #42 (70f901aa...) のチェックアウトを明示
 WHITEBOARD_DISTRIBUTOR_CHECKOUT=/path/to/dotfiles WHITEBOARD_GAS_CHECKOUT=/path/to/whiteboard-gas node e2e/live-admission-cit.mjs
 ```
 
