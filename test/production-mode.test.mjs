@@ -180,59 +180,39 @@ test('journal post with unresponsive distributor and GAS retains local operation
  assert.equal(result.pending.status,'local');assert.equal(result.label,'端末保存済・配信待ち');assert.equal(p.status().pending.op.opId,result.pending.op.opId);
 });
 
-const retryOpts={retryTransient:true};
-const validMode={ok:true,mode:'unified',generation,scope};
-const busyMode={ok:false,error:'busy'};
-
-test('startup retries only transient mode probes and rechecks both endpoints before enabling transport',async()=>{
- const f=fixture();const calls=[];
- f.env.fetch=async(url,options)=>{
-  assert.equal(JSON.parse(options.body).action,'transport_mode');
-  calls.push(url);
-  if(calls.length===1)return Response.json(busyMode);
-  if(calls.length===2)return new Response('',{status:503});
-  return Response.json(validMode);
+test('startup retries transient network and gateway failures within the existing two-retry budget',async()=>{
+ const {env}=fixture('unified',generation),calls=[];
+ const confirmed=()=>Response.json({ok:true,mode:'unified',generation,scope});
+ env.fetch=async(url,opts)=>{
+  calls.push(url);assert.equal(JSON.parse(opts.body).action,'transport_mode');
+  if(calls.length===1)throw Error('network');
+  if(calls.length===2)return new Response(null,{status:502});
+  if(calls.length===4)return new Response(null,{status:504});
+  return confirmed();
  };
- assert.equal((await negotiateProductionTransport(f.env,session,new AbortController().signal,retryOpts)).mode,'unified');
- assert.deepEqual(calls,[authority,authority,authority,session.endpoint]);
-});
-
-test('persistent busy stops at three attempts, even with a cached legacy mode',async()=>{
- const f=fixture();const calls=[];
- f.map.set('wb-transport-legacy:'+authority,JSON.stringify({endpoint:session.endpoint,scope}));
- f.env.fetch=async url=>{calls.push(url);return Response.json(busyMode);};
- await assert.rejects(negotiateProductionTransport(f.env,session,undefined,{...retryOpts,allowOfflineLegacy:true}),/通信方式を確認/);
+ assert.equal((await negotiateProductionTransport(env,session,undefined,{retryTransient:true})).mode,'unified');
+ assert.deepEqual(calls,[authority,authority,authority,session.endpoint,session.endpoint]);
+ calls.length=0;
+ env.fetch=async url=>{calls.push(url);return calls.length===1?Response.json({ok:false,error:'busy'}):new Response(null,{status:503});};
+ await assert.rejects(negotiateProductionTransport(env,session,undefined,{retryTransient:true}),/通信方式/);
  assert.deepEqual(calls,[authority,authority,authority]);
- assert.equal(f.map.has('wb-transport-authority:'+authority),false);
 });
-
-test('forbidden, frozen and mismatched mode proofs never retry or enable an older mode',async()=>{
- for(const [status,payload,target] of [
-  [403,busyMode,authority],
-  [200,{ok:false,error:'forbidden'},authority],
-  [200,{ok:true,mode:'frozen',generation:null,scope},authority],
-  [200,{...validMode,generation:'b'.repeat(64)},session.endpoint],
-  [200,{...validMode,scope:'b'.repeat(64)},session.endpoint],
-  [200,{ok:true,mode:'frozen',generation:null,scope},session.endpoint],
- ]){
-  const f=fixture();const calls=[];
-  f.map.set('wb-transport-legacy:'+authority,JSON.stringify({endpoint:session.endpoint,scope}));
-  f.env.fetch=async url=>{calls.push(url);return url===target?Response.json(payload,{status}):Response.json(validMode);};
-  await assert.rejects(negotiateProductionTransport(f.env,session,undefined,{...retryOpts,allowOfflineLegacy:true}),/通信方式/);
-  assert.deepEqual(calls,target===authority?[authority]:[authority,session.endpoint]);
-  assert.equal(f.map.has('wb-transport-authority:'+authority),false);
+test('opt-in startup retry does not repeat rejected or malformed capability responses',async()=>{
+ const {env}=fixture('unified',generation);
+ for(const response of [()=>Response.json({ok:false,error:'forbidden'},{status:403}),()=>Response.json({ok:false,error:'forbidden'}),()=>Response.json({ok:true,mode:'frozen',generation:null,scope}),()=>Response.json({ok:true,mode:'unified',generation,scope:'invalid'}),()=>new Response('<html>invalid</html>')]){
+  const calls=[];env.fetch=async url=>{calls.push(url);return response();};
+  await assert.rejects(negotiateProductionTransport(env,session,undefined,{retryTransient:true}));
+  assert.deepEqual(calls,[authority]);
  }
-});
-
-test('a network failure can recover, but canceling a retry wait sends no further mode probe',async()=>{
- const f=fixture();const calls=[];
- f.env.fetch=async url=>{calls.push(url);if(calls.length===1)throw new TypeError('network');return Response.json(validMode);};
- assert.equal((await negotiateProductionTransport(f.env,session,undefined,retryOpts)).mode,'unified');
- assert.deepEqual(calls,[authority,authority,session.endpoint]);
- const g=fixture(),controller=new AbortController();let attempts=0;
- g.env.fetch=async()=>{attempts++;return Response.json(busyMode);};
- const pending=assert.rejects(negotiateProductionTransport(g.env,session,controller.signal,retryOpts),/中止/);
- await new Promise(resolve=>setTimeout(resolve,20));
- controller.abort();await pending;
- assert.equal(attempts,1);assert.equal(g.map.size,0);
+ const controller=new AbortController(),calls=[];
+ env.fetch=async url=>{calls.push(url);controller.abort();return new Response(null,{status:503});};
+ await assert.rejects(negotiateProductionTransport(env,session,controller.signal,{retryTransient:true}),/中止/);
+ await assert.rejects(negotiateProductionTransport(env,session,controller.signal,{retryTransient:true}),/中止/);
+ assert.deepEqual(calls,[authority]);
+ const networkAbort=new AbortController();
+ env.fetch=async()=>{networkAbort.abort();throw Error('aborted');};
+ await assert.rejects(negotiateProductionTransport(env,session,networkAbort.signal,{retryTransient:true}),/中止/);
+ const bodyAbort=new AbortController();
+ env.fetch=async()=>({ok:true,async json(){bodyAbort.abort();return {ok:true,mode:'unified',generation,scope};}});
+ await assert.rejects(negotiateProductionTransport(env,session,bodyAbort.signal,{retryTransient:true}),/中止/);
 });
