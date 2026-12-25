@@ -43,10 +43,10 @@ export function installLiveFeed(app){
   if(!j.board||!(Number(j.rev)>Number(view.rev||0)))return false;
   // Live revisions are tracked and archived even while a local snapshot is displayed.
   // History navigation never republishes a board or manufactures a revision.
-  if(!view.historyMode)await app.draw(j.board);
+  if(!view.historyMode)await app.drawLatest(j.board);
   view.fallbackPreview=null;view.liveBoard=j.board;view.rev=j.rev;view.last=Date.now();app.saveHistory(j.board,view.rev);
   document.body.dataset.revision=view.rev;app.refreshArrows();
-  if(view.historyMode&&!view.currentArchiveId&&sameBoard(j.board,view.currentBoard))view.historyMode=false;
+  if(view.historyMode&&(view.currentArchiveId?view.currentArchiveId===await historyId(j.board,env.crypto).catch(()=>null):sameBoard(j.board,view.currentBoard)))view.historyMode=false;
   return !view.historyMode;
  });
  // Display commands are transient and separate from live board revisions.
@@ -65,7 +65,7 @@ export function installLiveFeed(app){
      catch(e){if(view.liveBoard&&await historyId(view.liveBoard,env.crypto)===id)await app.draw(view.liveBoard);else throw e;}
     }
     app.setCurrentId(id);address.showBoard(id,false);
-    view.historyMode=Boolean(view.currentArchiveId)||detachedFrom(view.currentBoard,view.liveBoard);
+    view.historyMode=view.liveBoard&&await historyId(view.liveBoard,env.crypto).catch(()=>null)===id?false:Boolean(view.currentArchiveId)||detachedFrom(view.currentBoard,view.liveBoard);
     app.showViewStatus();
     await app.refreshArrows();
    }catch{app.setStatus(STATUS.unavailable);}

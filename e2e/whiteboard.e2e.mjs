@@ -43,7 +43,7 @@ const state = {
   counts: {auth: 0, magic: 0, timing: 0, poll: 0, writes: 0},
   lastAuth: null, lastMagic: null,
 };
-const archives=new Map(),deletedIds=new Set();
+const archives=new Map(),deletedIds=new Set(),heldHistory=new Set();
 const displayClients=new Set();
 let displayCursor=0,historyCursor=0,historyChanged=null;
 const server = createServer((req, res) => {
@@ -126,7 +126,7 @@ const server = createServer((req, res) => {
           const id=await historyId(j.board),old=archives.get(id);if(deletedIds.has(id)){res.end(JSON.stringify({ok:true,deleted:true,entry:{id,rev:j.rev}}));return;}if(!old||(!old.contentId&&Number(j.rev)<Number(old.rev)))archives.set(id,{id,rev:j.rev,board:j.board,...(j.inserted?{inserted:true}:{})});
           res.end(JSON.stringify({ok:true,entry:{id,rev:archives.get(id).rev}}));
         } else if(j.action==='history_get'){
-          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true}:{ok:false}));
+          const entry=archives.get(j.id);res.end(JSON.stringify(entry?{ok:true,entry,editable:j.edit===true,...(heldHistory.has(j.id)?{pending:true}:{})}:{ok:false}));
         } else if(j.action==='history_update'){
           postRequests.push({...j,route:url.pathname});
           if(j.token!=='dummy-view-token'){res.end(JSON.stringify({ok:false,error:'forbidden'}));return;}
@@ -837,24 +837,21 @@ try {
       assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
     }finally{archives.delete(id);await first.context.close();await second.context.close();}
   });
-  await check('文字編集: タップで文字だけ同じ履歴URLに保存し、他の端末も更新',async()=>{
-    const old=board(1,'文字編集前の履歴'),id=await historyId(old),rev=String(state.rev-1),live=state.board,liveRev=state.rev;
+  await check('直接文字編集: タップとフォーカス解除だけで同じ履歴URLに保存',async()=>{
+    const old=board(1,'直接編集前の履歴'),id=await historyId(old),rev=String(state.rev-1),live=state.board,liveRev=state.rev;
     archives.set(id,{id,rev,board:old});
     const first=await newPage({width:390,height:844}),second=await newPage({width:390,height:844},{realSse:true});
     try{
       const p=first.page,other=second.page;
-      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'文字編集前の履歴');
-      await other.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(other,'文字編集前の履歴');
-      const title=p.locator('#wb-text-title'),mode=p.locator('#text-edit'),dialog=p.locator('#text-edit-dialog');
-      await title.click();assert.equal(await dialog.isVisible(),false);
-      await mode.click();assert.equal(await mode.getAttribute('aria-pressed'),'true');
-      await title.click();assert.equal(await p.locator('#text-edit-input').inputValue(),'文字編集前の履歴');
-      await p.locator('#text-edit-input').fill('取消の文字');await p.locator('#text-edit-cancel').click();
-      assert.equal(await dialog.isVisible(),false);assert.equal(await firstText(p),'文字編集前の履歴');
-      await title.click();await p.locator('#text-edit-input').fill('変更された文字');
-      await p.locator('#text-edit-save').click();await dialog.waitFor({state:'hidden'});
+      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'直接編集前の履歴');
+      await other.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(other,'直接編集前の履歴');
+      const title=p.locator('#wb-text-title'),input=p.locator('.wb-inline-input');
+      assert.equal(await p.locator('#text-edit').count(),0);assert.equal(await p.locator('#text-edit-dialog').count(),0);
+      await title.click();assert.equal(await input.inputValue(),'直接編集前の履歴');
+      await input.fill('取消の文字');await input.press('Escape');await waitText(p,'直接編集前の履歴');
+      await title.click();await input.fill('変更された文字');await p.locator('#status').click();
       await waitText(p,'変更された文字');await waitText(other,'変更された文字');
-      assert.equal(await mode.getAttribute('aria-pressed'),'false');
+      assert.equal(await input.count(),0);
       assert.equal(new URL(p.url()).pathname,'/whiteboard/'+id);assert.equal(new URL(other.url()).pathname,'/whiteboard/'+id);
       const expected=structuredClone(old);expected.objects[1].text='変更された文字';
       const actual=archives.get(id).board;
@@ -864,27 +861,98 @@ try {
       await p.reload();await waitText(p,'変更された文字');
     }finally{archives.delete(id);await first.context.close();await second.context.close();}
   });
-  await check('文字編集: 最新の図から同じURLの履歴を編集し、最新配信はそのまま',async()=>{
-    const live=state.board,liveRev=state.rev,id=await historyId(live),original=archives.get(id);
-    archives.set(id,{id,rev:String(liveRev),board:live});
-    const {context,page:p}=await newPage({width:390,height:844});
+  await check('直接文字編集: 最新フォローの2端末が同じIDで更新、一つの履歴スロット、新規投稿にも追従',async()=>{
+    const liveRev=Math.max(Date.now(),state.rev+2),live=board(liveRev,'最新の直接編集前'),id=await historyId(live);
+    const prior=board(liveRev-1,'直前の履歴'),priorId=await historyId(prior);archives.set(priorId,{id:priorId,rev:String(liveRev-1),board:prior});
+    archives.set(id,{id,rev:String(liveRev),board:live});state.rev=liveRev;state.board=live;
+    const first=await newPage({width:390,height:844},{realSse:true}),second=await newPage({width:390,height:844},{realSse:true});
     try{
-      await p.goto(base+'#magic=dummy-magic-token');await waitText(p,live.objects[1].text);
-      await p.waitForSelector('#text-edit:enabled');
+      const p=first.page,other=second.page;
+      for(const screen of [p,other]){await screen.goto(base+'#magic=dummy-magic-token');await waitText(screen,'最新の直接編集前');await statusIs(screen,'接続中');}
       const originalPath=new URL(p.url()).pathname;
-      await p.locator('#text-edit').click();await p.locator('#wb-text-title').click();
-      await p.locator('#text-edit-input').fill('最新の履歴を文字編集');
-      await p.locator('#text-edit-save').click();
-      await p.locator('#text-edit-dialog').waitFor({state:'hidden'});
-      await waitText(p,'最新の履歴を文字編集');
-      assert.equal(new URL(p.url()).pathname,originalPath);
-      assert.equal(archives.get(id).board.objects[1].text,'最新の履歴を文字編集');
+      await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('最新を文字編集');
+      await p.locator('#status').click();
+      for(const screen of [p,other]){
+        await waitText(screen,'最新を文字編集');await statusIs(screen,'接続中');
+        assert.equal(new URL(screen.url()).pathname,originalPath);
+        await screen.waitForFunction(()=>document.querySelector('#history-next').disabled);
+      }
+      assert.equal(archives.get(id).board.objects[1].text,'最新を文字編集');
       assert.equal(state.board,live);assert.equal(state.rev,liveRev);
-      await p.locator('#history-next').click();await waitText(p,live.objects[1].text);
-    }finally{
-      await context.close();
-      if(original)archives.set(id,original);else archives.delete(id);
-    }
+      await p.locator('#history-prev').click();await waitText(p,'直前の履歴');await statusIs(p,'履歴表示中');
+      await p.locator('#history-next').click();await waitText(p,'最新を文字編集');await statusIs(p,'接続中');
+      state.rev=liveRev+1;state.board=board(state.rev,'次の新規投稿');
+      for(const screen of [p,other])await waitText(screen,'次の新規投稿');
+      await p.locator('#history-prev').click();await waitText(p,'最新を文字編集');
+      assert.equal(new URL(p.url()).pathname,originalPath);
+      await p.locator('#history-next').click();await waitText(p,'次の新規投稿');
+    }finally{await first.context.close();await second.context.close();archives.delete(id);archives.delete(priorId);}
+  });
+  await check('直接文字編集: API切断中に端末へ保存し再読込、復帰後に同じIDへ順次同期',async()=>{
+    const old=board(1,'オフライン前'),id=await historyId(old),rev=String(state.rev-1);
+    archives.set(id,{id,rev,board:old});
+    const {context,page:p}=await newPage({width:390,height:844});
+    let offline=false;
+    try{
+      for(const endpoint of ['**/gas','**/realtime'])await p.route(endpoint,r=>offline?r.abort():r.continue());
+      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'オフライン前');
+      offline=true;
+      await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('オフラインの文字');
+      await p.locator('#status').click();await waitText(p,'オフラインの文字');
+      assert.match(await p.locator('#text-sync-status').textContent(),/端末保存済/);
+      await p.locator('#wb-text-sub').click();await p.locator('.wb-inline-input').fill('二番目の文字');await p.locator('#status').click();
+      await p.waitForFunction(()=>document.querySelector('#wb-text-sub')?.textContent==='二番目の文字');
+      assert.equal(archives.get(id).board.objects[1].text,'オフライン前');
+      await p.reload();await waitText(p,'オフラインの文字');
+      assert.equal(await p.locator('#wb-text-sub').textContent(),'二番目の文字');
+      assert.match(await p.locator('#text-sync-status').textContent(),/端末保存済/);
+      offline=false;await p.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await p.waitForFunction(()=>document.querySelector('#text-sync')?.hidden);
+      assert.equal(archives.get(id).board.objects[1].text,'オフラインの文字');
+      assert.equal(archives.get(id).board.objects[2].text,'二番目の文字');
+      assert.equal(new URL(p.url()).pathname,'/whiteboard/'+id);
+      assert.equal(archives.has(await historyId(archives.get(id).board)),false);
+    }finally{offline=false;await context.close();archives.delete(id);}
+  });
+  await check('直接文字編集: オフライン中に他端末が変更したら競合保留、破棄するまで送らない',async()=>{
+    const old=board(1,'競合前'),id=await historyId(old),rev=String(state.rev-1);
+    archives.set(id,{id,rev,board:old});
+    const {context,page:p}=await newPage();let offline=false;
+    try{
+      for(const endpoint of ['**/gas','**/realtime'])await p.route(endpoint,r=>offline?r.abort():r.continue());
+      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'競合前');
+      offline=true;
+      await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('保留する下書き');
+      await p.locator('#status').click();await waitText(p,'保留する下書き');
+      const changed=structuredClone(old);changed.objects[1].text='他端末の確定版';
+      archives.set(id,{id,rev,board:changed,contentId:await historyId(changed)});
+      offline=false;await p.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await p.locator('#text-draft-discard').waitFor({state:'visible'});
+      assert.match(await p.locator('#text-sync-status').textContent(),/競合/);assert.equal(await firstText(p),'保留する下書き');
+      assert.equal(archives.get(id).board.objects[1].text,'他端末の確定版');
+      await p.reload();await waitText(p,'保留する下書き');assert.match(await p.locator('#text-sync-status').textContent(),/競合/);
+      await p.locator('#text-draft-discard').click();await waitText(p,'他端末の確定版');
+      assert.equal(archives.get(id).board.objects[1].text,'他端末の確定版');
+    }finally{offline=false;await context.close();archives.delete(id);}
+  });
+  await check('直接文字編集: 配信受付後のGAS競合も端末下書きを保持',async()=>{
+    const old=board(1,'配信前'),id=await historyId(old),rev=String(state.rev-1);
+    archives.set(id,{id,rev,board:old});heldHistory.add(id);
+    const {context,page:p}=await newPage();
+    try{
+      await p.goto(base+'?id='+id+'#magic=dummy-magic-token');await waitText(p,'配信前');
+      await p.locator('#wb-text-title').click();await p.locator('.wb-inline-input').fill('配信済み下書き');await p.locator('#status').click();
+      await waitText(p,'配信済み下書き');await p.waitForFunction(()=>document.querySelector('#text-sync-status')?.textContent.includes('配信済'));
+      assert.equal(archives.get(id).board.objects[1].text,'配信済み下書き');
+      await p.reload();await waitText(p,'配信済み下書き');
+      assert.match(await p.locator('#text-sync-status').textContent(),/配信済/);
+      const changed=structuredClone(old);changed.objects[1].text='保存側の競合版';
+      archives.set(id,{id,rev,board:changed,contentId:await historyId(changed)});heldHistory.delete(id);
+      await p.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await p.locator('#text-draft-discard').waitFor({state:'visible'});
+      assert.equal(await firstText(p),'配信済み下書き');
+      assert.equal(archives.get(id).board.objects[1].text,'保存側の競合版');
+    }finally{heldHistory.delete(id);await context.close();archives.delete(id);}
   });
   await check('削除: 編集の右に表示、最新図を削除すると一つ前が最新になり別端末も復活させない',async()=>{
     const revision=Math.max(Date.now(),state.rev+2);

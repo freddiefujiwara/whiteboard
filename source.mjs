@@ -9,6 +9,7 @@ import {installTiming,installLiveFeed} from './viewer-live.mjs';
 import {installDisplay,installNavigation,installDelete,installBannerActions} from './viewer-controls.mjs';
 import {installSession,installKeepAwake,installVersionCheck} from './viewer-shell.mjs';
 import {installTextEdit} from './viewer-text-edit.mjs';
+import {createTextDraftStore} from './text-drafts.mjs';
 
 // The viewer is assembled from small parts that share one `app` object:
 //   io       browser APIs captured once at startup
@@ -42,9 +43,8 @@ function bindElements(document){
  return {
   root:el('stage'),status:el('status'),textLayer:el('text-layer'),
   displayLink:el('display-link'),postLink:el('post-link'),magicLink:el('magic-link'),
-  editLink:el('edit-link'),deleteButton:el('delete-board'),textEdit:el('text-edit'),
-  textDialog:el('text-edit-dialog'),textInput:el('text-edit-input'),textStatus:el('text-edit-status'),
-  textSave:el('text-edit-save'),textCancel:el('text-edit-cancel'),
+  editLink:el('edit-link'),deleteButton:el('delete-board'),
+  textSync:el('text-sync'),textStatus:el('text-sync-status'),textDiscard:el('text-draft-discard'),
   prev:el('history-prev'),next:el('history-next'),
   login:el('login'),logout:el('logout'),pptxSave:el('pptx-save'),
   keepAwake:el('keep-awake'),update:el('update-board'),
@@ -72,11 +72,11 @@ export function createApp(env){
  const historyStore=env.indexedDB?createHistoryStore(env.indexedDB):null;
  const address=createViewerAddress(location,history);
  linkPages(ui,address);
- const app={env,io,ui,renderer,address,historyStore,pollIntervalMs:500,
+ const app={env,io,ui,renderer,address,historyStore,draftStore:env.draftStore,pollIntervalMs:500,
   historyEnabled:Boolean(historyStore&&env.crypto?.subtle),
   view:createViewState(address.route)};
  const {view}=app;
- for(const install of [installQueue,installLocalHistory,installDisplay,installArchive,installStartup,installLiveFeed])install(app);
+ for(const install of [installQueue,installLocalHistory,installDisplay,installArchive,installStartup,installLiveFeed,installTextEdit])install(app);
  // Startup steps, in order.
  address.restoreRedirect();
  installTiming(app);
@@ -88,7 +88,6 @@ export function createApp(env){
  installVersionCheck(app);
  installNavigation(app);
  installDelete(app);
- installTextEdit(app);
  installBannerActions(app);
  return {fit:renderer.fit,draw:app.draw,poll:app.poll,navigateHistory:app.navigateHistory,onCredential:app.onCredential,connectSse:app.connectSse,startLogin:app.startLogin,checkVersion:app.checkVersion,reportTiming:app.reportTiming,element:renderer.element,layoutTextLayer:renderer.layoutTextLayer,syncArchive:app.syncArchive,openSnapshot:app.openSnapshot,
   get keepAwake(){return keepAwake.current;},
@@ -100,7 +99,7 @@ if(typeof document!=='undefined'&&document.getElementById('stage')){
  createApp({document,window,location,localStorage,fetch:window.fetch.bind(window),EventSource,ResizeObserver,Image,history,performance,DOMParser,
   setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window),
   setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),
-  AbortSignal,navigator:window.navigator,indexedDB:window.indexedDB,crypto:window.crypto,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
+  AbortSignal,navigator:window.navigator,indexedDB:window.indexedDB,draftStore:window.indexedDB?createTextDraftStore(window.indexedDB,window.BOARD_ENDPOINT):null,crypto:window.crypto,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
   get google(){return window.google;}});
 }
 /* c8 ignore stop */

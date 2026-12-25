@@ -70,3 +70,11 @@ test('history reads fall back to GAS for unavailable realtime, preserving reques
  assert.deepEqual(await readHistory({...env,body,fetch:async(u)=>{if(u===env.session.endpoint)throw Error('offline');return fake({ok:true});}}),{ok:true});
  await assert.rejects(readHistory({...env,body,fetch:async()=>fake({},500)}));
 });
+
+test('realtime-only confirmation never treats the older GAS snapshot as queue completion',async()=>{
+ const {readHistory}=await import('../post-transport.mjs');
+ const calls=[],session={endpoint:'https://realtime.invalid',viewToken:'vt'},body={action:'history_get',id:'a'.repeat(64),edit:true};
+ const args={fetch:async url=>{calls.push(url);throw Error('offline');},AbortSignal,gateway:'https://gas.invalid',session,body,realtimeOnly:true};
+ await assert.rejects(readHistory(args),/history unavailable/);
+ assert.deepEqual(calls,[session.endpoint]);
+});

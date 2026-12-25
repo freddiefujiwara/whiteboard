@@ -8,7 +8,7 @@ export function installDisplay(app){
  app.setStatus=text=>{ui.status.textContent=text;};
  app.showViewStatus=()=>app.setStatus(viewStatus(view.historyMode));
  app.setCurrentId=id=>{
-  view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;ui.textEdit.disabled=!id;
+  view.currentId=id;ui.deleteButton.disabled=view.deleting||!id;
   ui.editLink.href=address.page('post/'+(id??'')).href;
  };
  function updateLink(board,archiveId){
@@ -21,17 +21,26 @@ export function installDisplay(app){
   }).catch(()=>{});
  }
  app.draw=async (scene,archiveId=null)=>{
-  const {dimensions,objects}=renderer.prepare(scene);
+  const visible=await app.previewTextDraft(scene,archiveId);
+  const {dimensions,objects}=renderer.prepare(visible);
   const list=await objects;
-  view.currentBoard=scene;view.currentArchiveId=archiveId;renderer.paint(scene,dimensions,list);
+  view.currentBoard=scene;view.currentArchiveId=archiveId;renderer.paint(visible,dimensions,list);
   updateLink(scene,archiveId);app.refreshArrows();
  };
- app.liveAlias=id=>id&&id===view.liveArchiveCollision;
- app.pointAtLive=(push=false)=>address.showBoard(app.liveAlias(view.currentId)?null:view.currentId,push);
+ app.pointAtLive=(push=false)=>address.showBoard(view.currentId,push);
+ app.drawLatest=async board=>{
+  // A newly connected follower can already have the edit in its cache.
+  const stored=app.historyEnabled?await app.historyStore.list().catch(()=>[]):[];
+  const id=stored.some(e=>e.contentId)?await historyId(board,env.crypto).catch(()=>null):null;
+  const entry=stored.find(e=>e.contentId&&e.remoteId===id);
+  await app.draw(entry?.board??board,entry?.remoteId??null);
+ };
  // Show the live board and point the address at it.
  app.showLive=async()=>{
-  await app.draw(view.liveBoard);
-  app.setCurrentId(await historyId(view.liveBoard,env.crypto));
+  await app.refreshArrows();
+  const entry=view.liveEntry;
+  await app.draw(entry.board,editedEntryId(entry));
+  app.setCurrentId(await entryId(entry,env.crypto));
   app.pointAtLive();
  };
 }
@@ -47,9 +56,9 @@ export function installNavigation(app){
   const target=Math.min(Math.max(index+delta,0),view.entries.length-1);
   if(target===index)return;
   view.urlPushPending=true;
-  const entry=view.entries[target];
+  const entry=view.entries[target],isLive=entry===view.liveEntry;
   await app.draw(entry.board,editedEntryId(entry));
-  view.historyMode=Boolean(entry.contentId)||detachedFrom(entry.board,view.liveBoard);app.showViewStatus();
+  view.historyMode=!isLive&&(Boolean(entry.contentId)||detachedFrom(entry.board,view.liveBoard));app.showViewStatus();
   if(app.historyEnabled){app.setCurrentId(await entryId(entry,env.crypto));if(view.historyMode)address.showBoard(view.currentId,true);else app.pointAtLive(true);}
   view.urlPushPending=false;
   await app.refreshArrows();
@@ -57,7 +66,7 @@ export function installNavigation(app){
  // Browser back/forward moves between individual figure URLs.
  async function onPopState(){
   const id=boardRoute(io.location).id;
-  if(id&&id===view.currentId&&(view.currentArchiveId||!app.liveAlias(id)))return;
+  if(id&&id===view.currentId)return;
   await app.historySaved();await app.refreshArrows();
   if(!id){
    if(view.entries.length){
@@ -69,9 +78,10 @@ export function installNavigation(app){
   }
   if(app.historyEnabled){
    for(const entry of view.entries){
-    if((entry.contentId||!app.liveAlias(id))&&await entryId(entry,env.crypto)===id){
+    if(await entryId(entry,env.crypto)===id){
+     const isLive=entry===view.liveEntry;
      await app.draw(entry.board,editedEntryId(entry));app.setCurrentId(id);
-     view.historyMode=Boolean(entry.contentId)||detachedFrom(entry.board,view.liveBoard);app.showViewStatus();await app.refreshArrows();return;
+     view.historyMode=!isLive&&(Boolean(entry.contentId)||detachedFrom(entry.board,view.liveBoard));app.showViewStatus();await app.refreshArrows();return;
     }
    }
   }

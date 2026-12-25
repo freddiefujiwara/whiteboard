@@ -1,62 +1,152 @@
-import {historyId,checkedSnapshot,snapshotRecord} from './history-sync.mjs';
-import {updateHistory,validatePost} from './post-transport.mjs';
+import {historyId,checkedSnapshot} from './history-sync.mjs';
+import {updateHistory,validatePost,RejectedPost} from './post-transport.mjs';
 
-// A separate mode keeps the original text selection and clipboard behavior
-// intact. The dialog edits only the tapped object's text, never its geometry.
+// Inline edits are queued durably before sending. The renderer previews
+// pending content, but the authoritative view/currentBoard and archive never
+// contain an unacknowledged edit.
 export function installTextEdit(app){
- const {env,io,ui,view,address}=app;
- let enabled=false,draft=null,saving=false;
- const mode=on=>{
-  enabled=on;
-  ui.textEdit.setAttribute('aria-pressed',String(on));
-  ui.textLayer.setAttribute('data-editing',String(on));
+ const {env,io,ui,view,draftStore:store}=app;
+ let presented=null,editor=null,saving=null,syncing=false,timer=null,clickTimer=null;
+ const status=(text='',conflict=false)=>{
+  ui.textSync.hidden=!text;
+  ui.textStatus.textContent=text;
+  ui.textDiscard.hidden=!conflict;
  };
- ui.textEdit.addEventListener('click',()=>{
-  if(view.linked&&view.currentId&&app.historyEnabled)mode(!enabled);
+ const queueStatus=record=>status(record?.conflict?'競合：下書き保留':record?.steps?.length===0?'配信済・GAS同期待ち':record?'端末保存済・同期待ち':'',Boolean(record?.conflict));
+ const redraw=id=>app.enqueue(async()=>{
+  if(view.currentId===id)await app.draw(view.currentBoard,view.currentArchiveId);
  });
- ui.textLayer.addEventListener('click',event=>{
-  if(!enabled||!view.linked||!view.currentId||draft)return;
-  const board=view.currentBoard;
-  const object=board.objects.find(o=>o.type==='text'&&event.target.id==='wb-text-'+o.id);
-  if(!object)return;
-  draft={id:view.currentId,board,object,session:view.realtime};
-  ui.textInput.value=object.text;ui.textStatus.textContent='';
-  ui.textDialog.showModal();ui.textInput.focus();
- });
- ui.textCancel.addEventListener('click',()=>ui.textDialog.close());
- ui.textDialog.addEventListener('cancel',event=>{if(saving)event.preventDefault();});
- ui.textDialog.addEventListener('close',()=>{draft=null;});
- ui.textSave.addEventListener('click',async()=>{
-  if(!draft||saving)return;
-  const {id,board,object,session}=draft;
-  const value=ui.textInput.value;
-  if(value===object.text){ui.textDialog.close();return;}
-  const unchanged=()=>view.linked&&view.currentId===id&&view.currentBoard===board&&view.realtime===session;
-  saving=true;ui.textInput.disabled=ui.textSave.disabled=ui.textCancel.disabled=true;
-  ui.textStatus.textContent='履歴を保存中…';
+ const schedule=()=>{
+  if(timer!==null)return;
+  timer=io.setTimeout(()=>{timer=null;return app.syncTextDrafts();},5000);
+ };
+ const changeText=(board,objectId,text)=>validatePost(JSON.stringify({...board,objects:board.objects.map(o=>o.id===objectId&&o.type==='text'?{...o,text}:o)}));
+ function finish(repaint=true){
+  if(!editor)return saving;
+  const draft=editor;editor=null;
+  const value=draft.input.value;
+  if(value===draft.object.text){
+   draft.target.textContent=draft.object.text;
+   draft.input.remove();queueStatus(draft.record);return saving;
+  }
+  const task=Promise.resolve().then(async()=>{
+   try{
+    const {id,board,object}=draft;
+    const updated=changeText(board,object.id,value);
+    const step={objectId:object.id,text:value,expectedContentId:await historyId(board,env.crypto),contentId:await historyId(updated,env.crypto),board:updated};
+    await store.append(id,step);
+    queueStatus({}); // local persistence succeeded; do not wait for network
+   }catch(e){
+    editor=draft;status('端末保存失敗：'+(e?.message??'再試行してください'));
+    throw e;
+   }
+  }).finally(()=>{saving=null;});
+  saving=task;
+  task.then(()=>{
+   if(repaint)redraw(draft.id).catch(()=>{});
+   app.syncTextDrafts();
+  }).catch(()=>{});
+  return task;
+ }
+ app.previewTextDraft=async(scene,archiveId)=>{
+  if(!store||!app.historyEnabled)return scene;
+  // A remote update/navigation while typing must not throw the input away.
+  await finish(false);
+  const id=archiveId??await historyId(scene,env.crypto);
+  let record;
+  try{record=await store.get(id);}
+  catch{presented=null;status('端末下書きを読み込めません');return scene;}
+  const board=(record?.steps.at(-1)??record?.submitted)?.board??scene;
+  presented={id,board,record};queueStatus(record);
+  return board;
+ };
+ async function syncStep(record){
+  const {id,steps:[step]}=record,session=view.realtime;
+  // The accepted realtime queue may be newer than GAS. While it is pending,
+  // a fallback GAS read cannot prove either completion or a conflict.
+  const result=await app.historyRequest('history_get',{id,edit:true},Boolean(record.submitted));
+  if(!result.ok){
+   if(record.submitted&&['not found','forbidden','history update disabled'].includes(result.error))await store.conflict(id,(step??record.submitted).contentId);
+   return false; // may not have reached the shared archive yet
+  }
+  let entry=await checkedSnapshot(result.entry,id,env.crypto),pending=result.pending===true;
+  const current=entry.contentId??id;
+  if(!view.linked||view.realtime!==session)return false;
+  if(!step){
+   if(pending)return false;
+   const submitted=record.submitted.contentId;
+   if(current===submitted)return store.settle(id,submitted);
+   await store.conflict(id,submitted);return false;
+  }
+  if(current!==step.contentId){
+   if(current!==step.expectedContentId||result.editable!==true){await store.conflict(id,step.contentId);return false;}
+   const board=changeText(entry.board,step.objectId,step.text);
+   if(await historyId(board,env.crypto)!==step.contentId){await store.conflict(id,step.contentId);return false;}
+   try{
+    const saved=await updateHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session,id,expectedContentId:step.expectedContentId,board});
+    entry=await checkedSnapshot(saved.entry,id,env.crypto);pending=saved.pending===true;
+    if((entry.contentId??id)!==step.contentId)throw Error('保存内容を確認できません');
+   }catch(e){
+    if(e instanceof RejectedPost){await store.conflict(id,step.contentId);return false;}
+    throw e; // an ambiguous result is reconciled by history_get next round
+   }
+  }
+  if(await store.ack(id,step.contentId,pending))await app.acceptHistoryEdit({id,entry},step.expectedContentId);
+  return true;
+ }
+ app.syncTextDrafts=async()=>{
+  if(!store||!view.linked||syncing)return;
+  syncing=true;
   try{
-   if(!unchanged())throw Error('表示中の図が変わりました。開き直してください');
-   const result=await app.historyRequest('history_get',{id,edit:true});
-   if(!result.ok||result.editable!==true)throw Error('同じURLで保存できる共有履歴がありません');
-   const entry=await checkedSnapshot(result.entry,id,env.crypto);
-   const expectedContentId=entry.contentId??id;
-   if(await historyId(board,env.crypto)!==expectedContentId||!unchanged())throw Error('別の画面で先に変更されています。開き直してください');
-   const updated=validatePost(JSON.stringify({...entry.board,objects:entry.board.objects.map(o=>o.id===object.id?{...o,text:value}:o)}));
-   const saved=await updateHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session,id,expectedContentId,board:updated});
-   const checked=await checkedSnapshot(saved.entry,id,env.crypto);
-   if((checked.contentId??id)!==await historyId(updated,env.crypto))throw Error('保存内容を確認できません');
-   await app.enqueue(async()=>{
-    // The SSE may have already rendered this edit or a different screen may
-    // have been selected during the request. Never overwrite either with a
-    // late HTTP response. The HTTP result is enough for a disconnected viewer.
-    if(!unchanged())return;
-    await app.historyStore.merge(snapshotRecord(checked,Date.now()));
-    view.historyMode=true;
-    await app.draw(checked.board,id);
-    app.setCurrentId(id);address.showBoard(id,false);app.showViewStatus();
-   });
-   ui.textDialog.close();mode(false);
-  }catch(e){ui.textStatus.textContent='履歴を保存できません：'+(e?.message??'通信結果を確認できません');}
-  finally{saving=false;ui.textInput.disabled=ui.textSave.disabled=ui.textCancel.disabled=false;}
+   for(const record of await store.list()){
+    let next=record;
+    while(next&&!next.conflict&&view.linked){
+     if(!await syncStep(next).catch(()=>false))break;
+     next=await store.get(record.id);
+    }
+   }
+   const records=await store.list();
+   if(records.some(r=>!r.conflict))schedule();
+   if(presented){presented.record=records.find(r=>r.id===presented.id);queueStatus(presented.record);}
+  }catch{schedule();}
+  finally{syncing=false;}
+ };
+ io.window.addEventListener('online',()=>app.syncTextDrafts());
+ io.document.addEventListener('visibilitychange',()=>{if(!io.document.hidden)app.syncTextDrafts();});
+ ui.textDiscard.addEventListener('click',async()=>{
+  if(!presented?.record?.conflict)return;
+  const id=presented.id;
+  try{await store.discard(id);await redraw(id);}
+  catch{status('下書きを破棄できません',true);}
+ });
+ function openEditor(event){
+  if(!store||!view.linked||!app.historyEnabled||!presented||view.currentId!==presented.id||editor||saving||presented.record?.conflict)return;
+  // Drag/long-press selection and copying still works as in the normal view.
+  const selection=io.window.getSelection?.();
+  if(selection&&!selection.isCollapsed)return;
+  const object=presented.board.objects.find(o=>o.type==='text'&&event.target.id==='wb-text-'+o.id);
+  if(!object)return;
+  const target=event.target,input=io.document.createElement('textarea');
+  input.className='wb-inline-input';input.value=object.text;input.maxLength=200;
+  input.style.color=object.color;input.setAttribute('aria-label','文字を編集');
+  editor={...presented,object,target,input};
+  const resize=()=>{input.style.height='auto';input.style.height=input.scrollHeight+'px';};
+  input.addEventListener('input',resize);
+  input.addEventListener('blur',()=>{finish()?.catch(()=>{});});
+  input.addEventListener('keydown',e=>{
+   if(e.key==='Escape'){e.preventDefault();input.value=object.text;input.blur();}
+   else if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();input.blur();}
+  });
+  target.replaceChildren(input);resize();input.focus();
+ }
+ ui.textLayer.addEventListener('click',event=>{
+  if(clickTimer!==null){io.clearTimeout(clickTimer);clickTimer=null;}
+  if(event.detail>1)return;
+  // A mouse click waits briefly for double/triple-click selection. A touch
+  // tap opens immediately; a long-press selection is detected in openEditor.
+  if(event.pointerType==='mouse'){
+   const start=presented;
+   clickTimer=io.setTimeout(()=>{clickTimer=null;if(presented===start)openEditor(event);},250);
+  }else openEditor(event);
  });
 }

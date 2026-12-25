@@ -22,14 +22,9 @@ export function installLocalHistory(app){
  };
  app.refreshArrows=async()=>{
   const stored=store?await store.list().catch(()=>[]):[];
-  const {entries,index}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId);
-  view.entries=entries;view.index=index;
-  view.liveArchiveCollision=null;
-  if(view.liveBoard&&stored.some(e=>e.contentId)){
-   const board=view.liveBoard,id=await historyId(board).catch(()=>null);
-   if(view.liveBoard===board&&stored.some(e=>e.contentId&&e.remoteId===id))view.liveArchiveCollision=id;
-  }
-  if(view.liveArchiveCollision&&!view.historyMode&&!view.currentArchiveId&&!view.urlPushPending&&sameBoard(view.currentBoard,view.liveBoard))app.pointAtLive();
+  const board=view.liveBoard,liveId=board&&stored.some(e=>e.contentId)?await historyId(board).catch(()=>null):null;
+  const {entries,index,liveEntry}=historyTimeline(stored,view.liveBoard,view.currentBoard,view.rev,view.currentArchiveId,view.liveBoard===board?liveId:null);
+  view.entries=entries;view.index=index;view.liveEntry=liveEntry;
   showHistoryArrows(ui.prev,ui.next,entries,index);
  };
 }
@@ -38,8 +33,8 @@ export function installLocalHistory(app){
 export function installArchive(app){
  const {io,view,address}=app;
  let timer=null,syncing=false,refreshRequested=false;
- app.historyRequest=async(action,params)=>{
-  if(action==='history_list'||action==='history_get')return readHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session:view.realtime,body:{action,token:view.realtime.viewToken,...params}});
+ app.historyRequest=async(action,params,realtimeOnly=false)=>{
+  if(action==='history_list'||action==='history_get')return readHistory({fetch:io.fetch,AbortSignal:io.AbortSignal,gateway:io.window.BOARD_ENDPOINT,session:view.realtime,body:{action,token:view.realtime.viewToken,...params},realtimeOnly});
   const r=await jsonPost(io.fetch,io.window.BOARD_ENDPOINT,{action,token:view.realtime.viewToken,...params},{signal:io.AbortSignal.timeout(15000)});
   if(!r.ok)throw Error('history unavailable');return r.json();
  };
@@ -75,14 +70,20 @@ export function installArchive(app){
   }
  });
  const onUpdated=entry=>app.enqueue(async()=>{
-  if(view.historyMode&&view.currentId===entry.remoteId)await app.draw(entry.board,entry.remoteId);
+  if(view.currentId===entry.remoteId)await app.draw(entry.board,editedEntryId(entry));
  });
- app.acceptHistoryEdit=async notice=>{
+ app.acceptHistoryEdit=async(notice,expectedContentId=null)=>{
   const entry=await checkedSnapshot(notice.entry,notice.id);
   const record=snapshotRecord(entry,Date.now());
   await app.enqueue(async()=>{
-   if(app.historyStore)await app.historyStore.merge(record);
-   if(view.historyMode&&view.currentId===entry.id)await app.draw(entry.board,entry.id);
+   if(app.historyStore){
+    if(expectedContentId!==null){
+     const local=await findLocalHistory(app.historyStore,entry.id);
+     if(local?.contentId&&local.contentId!==expectedContentId&&local.contentId!==entry.contentId)return;
+    }
+    await app.historyStore.merge(record);
+   }
+   if(view.currentId===entry.id)await app.draw(entry.board,editedEntryId(record));
   });
  };
  app.syncArchive=async()=>{
@@ -137,10 +138,11 @@ export function installStartup(app){
   }catch{app.setStatus(await drawLiveIfMatches()?STATUS.snapshot:STATUS.unavailable);}
   // A live read can finish before an individual URL's asynchronous snapshot.
   // If they match, the viewer is at the rightmost (live) position either way.
-  if(!view.currentArchiveId&&sameBoard(view.currentBoard,view.liveBoard))view.historyMode=false;
+  if(view.currentArchiveId?view.liveBoard&&view.currentArchiveId===await historyId(view.liveBoard).catch(()=>null):sameBoard(view.currentBoard,view.liveBoard))view.historyMode=false;
   await app.refreshArrows();app.scheduleArchive();
  };
  app.startAuthed=()=>{
+  app.syncTextDrafts();
   // Individual URLs still track the live board in the background (read-only),
   // so arrows can return to the newest figure and new arrivals are archived.
   if(route.id){app.initialSnapshot=app.openSnapshot();app.connectSse();app.poll();app.scheduleArchive();return;}
