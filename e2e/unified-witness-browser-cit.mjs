@@ -316,7 +316,15 @@ test('unified latest edits are one stable record; deletion tombstones cannot be 
  const count=h.rows().length,order=h.rows().map(r=>r.id),version=h.byId(id).version;
  const title=a.locator('#wb-text-title'),input=a.locator('.wb-inline-input');
  await title.tap();await input.waitFor({state:'visible'});assert.equal(await input.inputValue(),'最新の直接編集前');
- assert.equal(await a.locator('#text-edit-dialog').count(),0);await input.fill('取消');await input.press('Escape');await text(a,'最新の直接編集前');
+ assert.equal(await a.locator('#text-edit-dialog').count(),0);await input.fill('取消');await input.press('Escape');
+ await input.waitFor({state:'detached'});await text(a,'最新の直接編集前');
+ await a.waitForFunction(()=>document.querySelector('#wb-text-title')?.getAttribute('role')==='button'&&!document.querySelector('#delete-board').disabled);
+ assert.equal(h.byId(id).version,version);assert.equal(await localPending(a),null);
+ // This is a separate touch gesture, not a synthetic double-tap on an
+ // editor which was just dismissed. A blank canvas tap also clears any
+ // mobile text selection left by the previous touch.
+ await a.locator('#stage').tap();
+ await a.waitForFunction(()=>window.getSelection()?.isCollapsed!==false);
  await inline(a,'最新を文字編集',{touch:true,blur:true});await text(a,'最新を文字編集');await text(b,'最新を文字編集');await h.settled();
  for(const p of [a,b]){await h.at(p,id);await h.status(p,'接続中');assert.equal(await p.locator('#history-next').isDisabled(),true);}
  assert.equal(h.rows().length,count);assert.deepEqual(h.rows().map(r=>r.id),order);assert.equal(h.byId(id).version,version+1);
