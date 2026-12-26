@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
-import {createUnifiedJournalClient} from '../unified-stage-client.mjs';
+import {createUnifiedJournalClient} from '../unified-journal-client.mjs';
 const generation='a'.repeat(64),state={generation,seq:0,records:[],tombstones:[],receipts:[]};
 const digest=createHash('sha256').update(JSON.stringify(state)).digest('hex');
 const response=mode=>({ok:true,generation,authority:'distributor',mode,revision:0,pendingCount:0,confirmed:{state,digest},latestId:null});
@@ -20,5 +20,5 @@ test('normal-page witnessed synthetic fallback accepts exact mode only on same-o
  await assert.rejects(setup({gasMode:'staging-synthetic-witnessed'}).read(),/invalid GAS projection/);
  await assert.rejects(setup({synthetic:true,gasMode:'staging-synthetic-witnessed'}).read(),/invalid GAS projection/);
  assert.equal((await setup().read()).head.source,'gas');
- assert.equal((await setup({mode:'staging-isolated',gasMode:'staging-isolated'}).read()).head.source,'gas');
+ assert.throws(()=>setup({mode:'staging-isolated',gasMode:'staging-isolated'}),/explicit stage configuration required/);
 });

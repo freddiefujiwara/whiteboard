@@ -10,8 +10,8 @@ on:
 permissions:
   contents: write
 
-# All branches share the same staging page and writable GAS board. Do not
-# deploy or mutate that board concurrently with another staging CIT.
+# All branches share the same staging page. Serialize deployments and the
+# subsequent read-only checks so each validates its own build.
 concurrency:
   group: whiteboard-shared-staging
   cancel-in-progress: false
@@ -30,6 +30,9 @@ jobs:
     - run: npm run coverage
     - run: npx playwright install --with-deps chromium
     - run: npm run test:e2e
+    - name: Unified browser UI parity (synthetic journal read model)
+      timeout-minutes: 5
+      run: npm run test:unified-ui-e2e
     - name: Build staging variant
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}
@@ -69,4 +72,4 @@ jobs:
       run: |
         EXPECTED_STAGING_BUILD=$(grep -o 'whiteboard-build" content="[a-f0-9]*' dist-staging/index.html | grep -o '[a-f0-9]\{20\}')
         export EXPECTED_STAGING_BUILD
-        node e2e/staging-unified-cit.mjs
+        npm run test:staging-cit

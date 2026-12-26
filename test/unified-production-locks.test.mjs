@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {createUnifiedJournalClient} from '../unified-stage-client.mjs';
+import {createUnifiedJournalClient} from '../unified-journal-client.mjs';
 
 test('production tabs queue receipt acknowledgement and never erase a newer pending operation',async()=>{
  const generation='a'.repeat(64),scope='c'.repeat(64),digest='d'.repeat(64);

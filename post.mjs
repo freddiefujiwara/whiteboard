@@ -7,7 +7,7 @@ import {renderPreview} from './board-preview.mjs';
 import {negotiateProductionTransport} from './transport-mode.mjs';
 import {createJournalPost} from './journal-post.mjs';
 import {pendingLabel} from './journal-labels.mjs';
-import {createUnsentStore,installHeldInputViewer} from './unsent-input.mjs';
+import {createUnsentStore,installHeldInputViewer,readLegacyDraftRecovery,includeLegacyRecovery} from './unsent-input.mjs';
 import {createTextDraftStore} from './text-drafts.mjs';
 export {renderPreview} from './board-preview.mjs';
 export function createPostApp(env){
@@ -71,13 +71,12 @@ export function createPostApp(env){
    if(mode.mode==='legacy'){
     fetch=(url,o)=>{cancel.signal.throwIfAborted();return rawFetch(url,{...o,signal:globalThis.AbortSignal.any([o.signal,cancel.signal])});};
    }else if(mode.mode==='unified'){
-    let legacyDrafts=false;
-    if(env.indexedDB){try{legacyDrafts=(await createTextDraftStore(env.indexedDB,gateway).list()).length>0;}catch{legacyDrafts=true;}}
+    const recovery=await readLegacyDraftRecovery(env.indexedDB?createTextDraftStore(env.indexedDB,gateway):null,mode,env.localStorage);
     requireEpoch();
-    journal=createJournalPost(env,next,mode,d=>{if(epoch===modeEpoch){journalPending=d;refresh();if(d)status.textContent=pendingLabel(d.status);}},{legacyDrafts});
+    journal=createJournalPost(env,next,mode,d=>{if(epoch===modeEpoch){journalPending=d;refresh();if(d)status.textContent=pendingLabel(d.status);}},recovery);
     const state=await journal.read();
     requireEpoch();
-    journalPending=state.pending;unsent=createUnsentStore(env,mode,'post');heldRefresh=installHeldInputViewer(d,heldButton,heldOutput,unsent,()=>epoch===modeEpoch);
+    journalPending=state.pending;unsent=createUnsentStore(env,mode,'post');heldRefresh=installHeldInputViewer(d,heldButton,heldOutput,includeLegacyRecovery(unsent,recovery.legacyEntries),()=>epoch===modeEpoch);
    }else throw Error('通信方式を確認できません');
    session=next;status.textContent=journal&&!journal.canWrite?'旧方式下書き保留または端末の排他制御非対応：閲覧のみ':journalPending?'下書きの同期を確認してください':'ログイン済み';refresh();
    if(editId&&!editLoaded)await loadEdit();

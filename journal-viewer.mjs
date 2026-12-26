@@ -1,5 +1,5 @@
 import {productionJournal} from './transport-mode.mjs';
-import {createUnsentStore,installHeldInputViewer} from './unsent-input.mjs';
+import {createUnsentStore,installHeldInputViewer,includeLegacyRecovery} from './unsent-input.mjs';
 import {installSharedPicker} from './shared-picker.mjs';
 import {showHistoryArrows,hasLocalGutters} from './viewer-history.mjs';
 import {boardRoute,historyId} from './history-sync.mjs';
@@ -9,7 +9,7 @@ import {pendingLabel} from './journal-labels.mjs';
 const empty={schema:1,demo:true,objects:[]};
 const canon=b=>validatePost(JSON.stringify(b));
 
-export function installJournalViewer(app,session,verified,{makeClient=productionJournal,legacyDrafts=false}={}){
+export function installJournalViewer(app,session,verified,{makeClient=productionJournal,legacyDrafts=false,legacyEntries=[]}={}){
  const {env,io,ui,view,address,renderer}=app;
  const life=new AbortController(),active=()=>!life.signal.aborted;
  const safeEnv={...env,fetch:(url,o)=>{
@@ -25,7 +25,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  const network=()=>active()&&healthy&&view.linked&&(env.navigator??io.window.navigator)?.onLine!==false;
  const retryable=()=>['local','pending','committed'].includes(pending?.status);
  const unsent=createUnsentStore(env,verified,'viewer');
- const heldRefresh=installHeldInputViewer(io.document,ui.heldInput,ui.heldOutput,unsent,active);
+ const heldRefresh=installHeldInputViewer(io.document,ui.heldInput,ui.heldOutput,includeLegacyRecovery(unsent,legacyEntries),active);
  const client=makeClient(safeEnv,session,verified,d=>{if(active()){pending=d;controls();}});
  function controls(){
   if(!active())return;

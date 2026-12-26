@@ -41,3 +41,24 @@ test('default active held-input viewer exposes copied local input only while exp
  const refresh=installHeldInputViewer({},button,output,{list:()=>[{text:'held'}]});
  assert.equal(refresh(),1);button.click();assert.equal(JSON.parse(output.value)[0].text,'held');button.click();assert.equal(output.hidden,true);
 });
+
+test('legacy recovery is local read-only, copies complete original chain without writing or clearing',async()=>{
+ const {readLegacyDraftRecovery,includeLegacyRecovery}=await import('../unsent-input.mjs');
+ const row={id:'old-id',steps:[{board:{objects:[{text:'unsent'}]},expectedContentId:'old-content'}],submitted:{contentId:'accepted'},conflict:true};
+ let reads=0;
+ const store={list:async()=>{reads++;return [row];},discard:()=>assert.fail('must not delete legacy draft'),append:()=>assert.fail('must not modify legacy draft')};
+ const verified={authority:'https://gas.example.invalid/exec',scope:'a'.repeat(64)},storage={getItem:()=>JSON.stringify({scope:verified.scope})};
+ const recovery=await readLegacyDraftRecovery(store,verified,storage);
+ assert.equal(recovery.legacyDrafts,true);assert.equal(reads,1);assert.deepEqual(recovery.legacyEntries,[row]);
+ recovery.legacyEntries[0].steps[0].board.objects[0].text='copy only';
+ assert.equal(row.steps[0].board.objects[0].text,'unsent');
+ const ordinary=[{kind:'viewer',text:'new'}],combined=includeLegacyRecovery({list:()=>ordinary},recovery.legacyEntries);
+ assert.deepEqual(combined.list(),[{kind:'legacy-text-recovery',draft:recovery.legacyEntries[0]},...ordinary]);
+ assert.deepEqual(includeLegacyRecovery({list:()=>{throw Error('storage unavailable');}},recovery.legacyEntries).list(),[{kind:'legacy-text-recovery',draft:recovery.legacyEntries[0]},{held:true,unreadable:true}]);
+ assert.deepEqual(await readLegacyDraftRecovery(store,verified,{getItem:()=>null}),{legacyDrafts:true,legacyEntries:[{held:true,unreadable:true,reason:'legacy scope unverified'}]});
+ assert.deepEqual(await readLegacyDraftRecovery(store,{...verified,scope:'b'.repeat(64)},storage),{legacyDrafts:true,legacyEntries:[{held:true,unreadable:true,reason:'legacy scope unverified'}]});
+ assert.deepEqual(await readLegacyDraftRecovery(store,{authority:verified.authority},storage),{legacyDrafts:true,legacyEntries:[{held:true,unreadable:true,reason:'legacy scope unverified'}]});
+ assert.deepEqual(await readLegacyDraftRecovery(null),{legacyDrafts:false,legacyEntries:[]});
+ assert.deepEqual(await readLegacyDraftRecovery({list:async()=>[]}),{legacyDrafts:false,legacyEntries:[]});
+ for(const list of [async()=>{throw Error('unreadable');},async()=>null])assert.deepEqual(await readLegacyDraftRecovery({list}),{legacyDrafts:true,legacyEntries:[{held:true,unreadable:true}]});
+});

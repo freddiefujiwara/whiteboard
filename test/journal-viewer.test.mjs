@@ -7,7 +7,7 @@ const board=text=>({schema:1,demo:true,objects:[{id:'t',type:'text',x:10,y:10,w:
 const first='1'.repeat(64),second='2'.repeat(64),gen='a'.repeat(64);
 function el(id=''){return {id,hidden:true,disabled:false,style:{},attrs:{},listeners:{},children:[],value:'',scrollHeight:40,
  addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},replaceChildren(...c){this.children=c;},append(...c){this.children.push(...c);},appendChild(c){c.parentNode=this;this.children.push(c);},focus(){},select(){},setSelectionRange(a,b){this.selection=[a,b];},remove(){this.removed=true;},blur(){this.listeners.blur?.();}};}
-async function setup({route=null,canWrite=true,legacyDrafts=false,emptyStart=false,windowNavigator=false,initialHistoryGate=null}={}){
+async function setup({route=null,canWrite=true,legacyDrafts=false,legacyEntries=[],emptyStart=false,windowNavigator=false,initialHistoryGate=null}={}){
  const b1=board('old'),b2=board('latest');let rows=[{id:first,version:1,order:1,board:b1,contentId:await historyId(b1)},{id:second,version:1,order:2,board:b2,contentId:await historyId(b2)}];
  if(emptyStart)rows=[];
  let seq=2,cursor=0,selected=second,pending=null,confirm=true,selection=null,failRead=false,submitMode='committed',sourceKind='distribution',badHistory=false,readGate=null,submitGate=null,historyGate=initialHistoryGate,afterPaint=null,missingHead=false;
@@ -29,7 +29,7 @@ async function setup({route=null,canWrite=true,legacyDrafts=false,emptyStart=fal
   else rows=await Promise.all(rows.map(async r=>r.id===op.id?{...r,version:r.version+1,board:op.board,contentId:await historyId(op.board)}:r));
   seq++;pending={op,status:'committed',receipt:{seq},committedDigest:seq.toString(16).padStart(64,'0')};notify(pending);return pending;
  },retry:async()=>{requests.push('retry');return pending;},acknowledge:async id=>{requests.push(['ack',id]);pending=null;notify(null);},eventsUrl:()=>'/events'};
- const dispose=installJournalViewer(app,view.realtime,{authority:'https://example.invalid',scope:'c',generation:gen},{makeClient:(env,session,verified,cb)=>{notify=cb;return client;},legacyDrafts});
+ const dispose=installJournalViewer(app,view.realtime,{authority:'https://example.invalid',scope:'c',generation:gen},{makeClient:(env,session,verified,cb)=>{notify=cb;return client;},legacyDrafts,legacyEntries});
  await waitFor(()=>Boolean(es));
  function tap(id='t',pointerType='touch'){const target=el('wb-text-'+id);target.firstChild={};ui.textLayer.listeners.click({target,pointerType});return target;}
  const flush=async()=>{await tick();await queue;await tick();};
@@ -243,4 +243,13 @@ test('thumbnail completion during a newer head paint cannot publish stale choice
   await waitFor(()=>f.view.sharedChoices.length===2);
   assert.equal(f.view.sharedChoices[0].board.objects[0].text,'new head');
  }finally{initialHistoryGate.resolve();paintGate.resolve();f.dispose();}
+});
+
+test('old text draft copy is visible in unified viewer without any mutation or replay',async()=>{
+ const draft={id:first,submitted:{contentId:'legacy accepted'},steps:[{board:board('held old draft')}],conflict:true};
+ const f=await setup({legacyDrafts:true,legacyEntries:[draft]});
+ assert.equal(f.ui.heldInput.hidden,false);f.ui.heldInput.listeners.click();
+ assert.equal(f.ui.heldOutput.hidden,false);assert.deepEqual(JSON.parse(f.ui.heldOutput.value),[{kind:'legacy-text-recovery',draft}]);
+ assert.equal(f.ui.deleteButton.disabled,true);assert.ok(!f.requests.some(x=>Array.isArray(x)&&x[0]==='submit'));
+ f.dispose();assert.deepEqual(draft.steps[0].board,board('held old draft'));
 });

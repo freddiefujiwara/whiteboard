@@ -12,6 +12,7 @@ import {installTextEdit} from './viewer-text-edit.mjs';
 import {createTextDraftStore} from './text-drafts.mjs';
 import {negotiateProductionTransport} from './transport-mode.mjs';
 import {installJournalViewer} from './journal-viewer.mjs';
+import {readLegacyDraftRecovery} from './unsent-input.mjs';
 
 // The viewer is assembled from small parts that share one `app` object:
 //   io       browser APIs captured once at startup
@@ -130,11 +131,10 @@ export function createApp(env){
     }else if(verified.mode==='unified'){
      view.realtime=next;
      // Keep any old-mode draft untouched; never replay it as journal mutation.
-     let legacyDrafts=false;
-     if(app.draftStore){try{legacyDrafts=(await app.draftStore.list()).length>0;}catch{legacyDrafts=true;}}
+     const recovery=await readLegacyDraftRecovery(app.draftStore,verified,localStorage);
      if(my!==ticket||cancel.signal.aborted)return;
      app.transportMode=mode='unified';const dispose=app.disposeTransport;
-     const stop=installJournalViewer(app,next,verified,{legacyDrafts});
+     const stop=installJournalViewer(app,next,verified,recovery);
      app.disposeTransport=()=>{dispose();stop();};
     }else throw Error('通信方式を確認できません');
    }catch(e){if(my===ticket&&!cancel.signal.aborted){view.linked=false;app.setStatus('閲覧・保存停止：'+e.message);}}

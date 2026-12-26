@@ -1,5 +1,4 @@
-// Isolated staging only. This transport is intentionally not used by the
-// legacy viewer/post entry points, and accepts only scoped viewer credentials.
+// Generation-bound unified journal transport, shared by normal viewer and post.
 const idOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const uuidOK=x=>typeof x==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x);
 const counter=x=>Number.isSafeInteger(x)&&x>=0;
@@ -18,25 +17,21 @@ function endpoint(raw,synthetic){
  if(u.username||u.password||u.search||u.hash||!(u.protocol==='https:'||synthetic&&u.protocol==='http:'&&u.hostname==='127.0.0.1'))throw Error('invalid stage endpoint');
  return u;
 }
-// The caller supplies a stage-scoped opaque storage key and synchronous
+// The caller supplies a generation-scoped opaque storage key and synchronous
 // durable storage (e.g. localStorage). Never place credentials into storage.
 // One unresolved operation per scope; retry never rebuilds the CAS base.
 // The Web Locks API is required for atomic cross-tab ownership of each
-// persistent scope. A browser without Web Locks refuses staging activation.
-export function createUnifiedStageClient(options){
- if(options?.mode!=='staging-isolated')throw Error('explicit stage configuration required');
- return createUnifiedJournalClient(options);
-}
+// persistent scope. A browser without Web Locks refuses journal activation.
 export function createUnifiedJournalClient({mode,generation,distributionUrl,gasUrl,token,storage,storageKey,fetch=globalThis.fetch,crypto=globalThis.crypto,timeoutMs=5000,gasTimeoutMs=90000,onPending=()=>{},synthetic=false,locks=globalThis.navigator?.locks}){
- if(!['staging-isolated','unified'].includes(mode)||!idOK(generation)||typeof token!=='string'||token.length<32||typeof storageKey!=='string'||!storageKey||!storage||!crypto||typeof locks?.request!=='function'||!counter(timeoutMs)||timeoutMs===0||!counter(gasTimeoutMs)||gasTimeoutMs<5000||gasTimeoutMs>90000||typeof onPending!=='function')throw Error('explicit stage configuration required');
+ if(mode!=='unified'||!idOK(generation)||typeof token!=='string'||token.length<32||typeof storageKey!=='string'||!storageKey||!storage||!crypto||typeof locks?.request!=='function'||!counter(timeoutMs)||timeoutMs===0||!counter(gasTimeoutMs)||gasTimeoutMs<5000||gasTimeoutMs>90000||typeof onPending!=='function')throw Error('explicit stage configuration required');
  const dist=endpoint(distributionUrl,synthetic),gas=endpoint(gasUrl,synthetic);
  if(dist.href===gas.href)throw Error('separate stage endpoints required');
  // Normal-page rehearsal uses explicit same-origin loopback only. A real
  // HTTPS deployment must never accept a synthetic GAS projection mode.
- const syntheticWitness=mode==='unified'&&synthetic&&dist.protocol==='http:'&&gas.origin===dist.origin;
+ const syntheticWitness=synthetic&&dist.protocol==='http:'&&gas.origin===dist.origin;
  const key='wb-unified:'+generation+':'+storageKey;
  let head=null,selected=null,displayCursor=null;
- const exclusive=fn=>mode==='unified'?locks.request(key,{mode:'exclusive',signal:AbortSignal.timeout(timeoutMs)},fn):locks.request(key,{mode:'exclusive',ifAvailable:true},lock=>{if(!lock)throw Error('operation in progress');return fn();});
+ const exclusive=fn=>locks.request(key,{mode:'exclusive',signal:AbortSignal.timeout(timeoutMs)},fn);
  function load(){const raw=storage.getItem(key);if(raw===null)return null;const d=JSON.parse(raw);if(!validOp(d.op,generation)||!['local','pending','conflict','committed'].includes(d.status))throw Error('invalid local pending operation');return d;}
  function changed(d){try{onPending(copy(d));}catch{}}
  function save(d){storage.setItem(key,JSON.stringify(d));if(JSON.stringify(load())!==JSON.stringify(d))throw Error('local operation not durable');changed(d);}
@@ -46,7 +41,7 @@ export function createUnifiedJournalClient({mode,generation,distributionUrl,gasU
   const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
   active(signal);
   let r,data;
-  try{r=await fetch(url.href,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',body:JSON.stringify({...body,...(mode==='unified'?{generation}:{}),token}),signal});}
+  try{r=await fetch(url.href,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',body:JSON.stringify({...body,generation,token}),signal});}
   catch(e){throw new Unavailable('stage transport unavailable',{cause:e});}
   try{data=await r.json();}catch(e){if(r.status>=400&&r.status<500)throw new Rejected('stage request rejected');throw new Unavailable('stage transport unavailable',{cause:e});}
   active(signal);
@@ -55,7 +50,7 @@ export function createUnifiedJournalClient({mode,generation,distributionUrl,gasU
    throw new Rejected(typeof data?.error==='string'?data.error:'stage request rejected');
   }
   if(!r.ok)throw new Unavailable('stage transport unavailable');
-  if(mode==='unified'&&data.generation!==generation)throw new Rejected('transport generation changed');
+  if(data.generation!==generation)throw new Rejected('transport generation changed');
   return data;
  }
  function acceptHead(x,source){
@@ -80,7 +75,7 @@ export function createUnifiedJournalClient({mode,generation,distributionUrl,gasU
   return r;
  }
  function display(data){
-  if(data?.action!=='show_history'||mode==='unified'&&data.generation!==generation||!counter(data.cursor)||!idOK(data.id)||!head?.records.some(r=>r.id===data.id))return false;
+  if(data?.action!=='show_history'||data.generation!==generation||!counter(data.cursor)||!idOK(data.id)||!head?.records.some(r=>r.id===data.id))return false;
   if(displayCursor!==null&&data.cursor<=displayCursor)return false;
   displayCursor=data.cursor;selected=data.id===head.latestId?null:data.id;return true;
  }
@@ -215,7 +210,7 @@ export function createUnifiedJournalClient({mode,generation,distributionUrl,gasU
   return exclusive(()=>{const d=load();return d?attempt(d):null;});
  }
  async function acknowledge(opId){
-  return exclusive(()=>{const d=load();if(mode==='unified'&&d===null){changed(null);return;}if(d?.status!=='committed'||d.op.opId!==opId)throw Error('no matching confirmed receipt');storage.removeItem(key);if(load()!==null)throw Error('local receipt not cleared');changed(null);});
+  return exclusive(()=>{const d=load();if(d===null){changed(null);return;}if(d?.status!=='committed'||d.op.opId!==opId)throw Error('no matching confirmed receipt');storage.removeItem(key);if(load()!==null)throw Error('local receipt not cleared');changed(null);});
  }
  async function show(id){
   if(!head?.records.some(r=>r.id===id))throw Error('not found');
@@ -225,10 +220,10 @@ export function createUnifiedJournalClient({mode,generation,distributionUrl,gasU
  // be treated as full snapshot data nor advance durable operation receipts.
  async function onEvent(event,cancel){
   active(cancel);
-  if(mode==='unified'&&event?.generation!==generation)return read(cancel);
+  if(event?.generation!==generation)return read(cancel);
   if(event?.action==='show_history'){if(!head?.records.some(r=>r.id===event.id))await read(cancel);active(cancel);display(event);return status();}
   return read(cancel);
  }
- function eventsUrl(){const u=new URL(dist);u.pathname=u.pathname.replace(/\/$/,'')+'/events';u.searchParams.set('t',token);if(mode==='unified')u.searchParams.set('g',generation);return u.href;}
+ function eventsUrl(){const u=new URL(dist);u.pathname=u.pathname.replace(/\/$/,'')+'/events';u.searchParams.set('t',token);u.searchParams.set('g',generation);return u.href;}
  return {status,read,history,prepare,submit,retry,acknowledge,show,onEvent,eventsUrl};
 }

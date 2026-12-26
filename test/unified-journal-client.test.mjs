@@ -1,20 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto,createHash} from 'node:crypto';
-import {createUnifiedStageClient} from '../unified-stage-client.mjs';
+import {createUnifiedJournalClient} from '../unified-journal-client.mjs';
 const generation='a'.repeat(64),token='v'.repeat(40),digest='b'.repeat(64);
 const id=n=>n.toString(16).padStart(64,'0'),board=text=>({schema:1,objects:[{text}]}),record=(n,version=1)=>({id:id(n),contentId:id(n+100),order:n,version,board:board('figure'+n)});
 const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const receipt=op=>({opId:op.opId,id:op.id,seq:op.expectedSeq+1,fingerprint:hash(stable(op)),evictedId:op.evictId??null});
 function fixture(){
- const held=new Set(),locks={request:async(key,opts,fn)=>{assert.deepEqual(opts,{mode:'exclusive',ifAvailable:true});if(held.has(key))return fn(null);held.add(key);try{return await fn({name:key});}finally{held.delete(key);}}};
+ const held=new Set(),locks={request:async(key,opts,fn)=>{assert.equal(opts.mode,'exclusive');assert.ok(opts.signal instanceof AbortSignal);if(held.has(key))throw Error('operation in progress');held.add(key);try{return await fn({name:key});}finally{held.delete(key);}}};
  const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
  let rows=[record(1),record(2)],seq=0,headDigest=digest,displayCursor=10,requests=[],off=false,deny=null,gasOff=false,gasRevision=0,gasPending=null,settled=null,display=null,rawResponse=null;
  const snapshot=()=>({ok:true,unified:true,generation,seq,digest:headDigest,records:rows,latestId:rows.at(-1)?.id??null,id:rows.at(-1)?.id??null,contentId:rows.at(-1)?.contentId??null,board:rows.at(-1)?.board??null,displayCursor,...(display?{display}:{})});
- const gasState=()=>{const s={generation,seq,records:rows,tombstones:[],receipts:settled?[settled.receipt]:[]};return {ok:true,generation,authority:'distributor',mode:'staging-isolated',revision:gasRevision,pendingCount:gasPending?1:0,confirmed:{state:s,digest:hash(s)},latestId:rows.at(-1)?.id??null,preview:{records:[record(99)],latestId:id(99)}}};
- const options={mode:'staging-isolated',generation,distributionUrl:'https://dist.example.invalid',gasUrl:'https://gas.example.invalid',token,storage,storageKey:'device-a',crypto:webcrypto,locks,fetch:async(url,opts)=>{
-  const body=JSON.parse(opts.body);requests.push({url,body});assert.equal(body.token,token);assert.ok(!('key'in body));assert.equal(opts.credentials,'omit');
+ const gasState=()=>{const s={generation,seq,records:rows,tombstones:[],receipts:settled?[settled.receipt]:[]};return {ok:true,generation,authority:'distributor',mode:'unified',revision:gasRevision,pendingCount:gasPending?1:0,confirmed:{state:s,digest:hash(s)},latestId:rows.at(-1)?.id??null,preview:{records:[record(99)],latestId:id(99)}}};
+ const options={mode:'unified',generation,distributionUrl:'https://dist.example.invalid',gasUrl:'https://gas.example.invalid',token,storage,storageKey:'device-a',crypto:webcrypto,locks,fetch:async(url,opts)=>{
+  const body=JSON.parse(opts.body);requests.push({url,body});assert.equal(body.token,token);assert.equal(body.generation,generation);assert.ok(!('key'in body));assert.equal(opts.credentials,'omit');
   if(rawResponse){const r=typeof rawResponse==='function'?rawResponse(body,url):rawResponse;if(r){rawResponse=null;return r;}}
   const respond=(data,status=200)=>new Response(JSON.stringify(data),{status});
   if(url.includes('gas.')){
@@ -25,7 +25,7 @@ function fixture(){
   if(off)throw Error('offline');
   if(body.action==='journal_read_view')return respond(snapshot());
   if(body.action==='history_get'){const entry=rows.find(r=>r.id===body.id);return respond(entry?{ok:true,generation,seq,digest:headDigest,entry}:{ok:false,error:'not found'});}
-  if(body.action==='show_history'){display={action:'show_history',id:body.id,cursor:++displayCursor};return respond({ok:true,...display});}
+  if(body.action==='show_history'){display={action:'show_history',generation,id:body.id,cursor:++displayCursor};return respond({ok:true,...display});}
   if(body.action==='journal_apply'){
    if(deny)return respond({ok:false,error:deny},409);
    if(settled?.receipt.opId===body.op.opId)return respond(settled);
@@ -37,22 +37,22 @@ function fixture(){
   }
   throw Error('unexpected action');
  }};
- return {options,storage,map,requests,client:()=>createUnifiedStageClient(options),offline:v=>off=v,gasOffline:v=>gasOff=v,deny:v=>deny=v,rows:v=>rows=v,gasHead:()=>headDigest=gasState().confirmed.digest,raw:r=>rawResponse=r,gasPending:()=>gasPending,snapshot,gasState,advance:(nextSeq,nextDigest,receiptRow)=>{seq=nextSeq;headDigest=nextDigest;settled=receiptRow;}};
+ return {options,storage,map,requests,client:()=>createUnifiedJournalClient(options),offline:v=>off=v,gasOffline:v=>gasOff=v,deny:v=>deny=v,rows:v=>rows=v,gasHead:()=>headDigest=gasState().confirmed.digest,raw:r=>rawResponse=r,gasPending:()=>gasPending,snapshot,gasState,advance:(nextSeq,nextDigest,receiptRow)=>{seq=nextSeq;headDigest=nextDigest;settled=receiptRow;}};
 }
 test('explicit stage configuration, scoped token, ordered tail and shared display only',async()=>{
  const f=fixture(),c=f.client();
- assert.throws(()=>createUnifiedStageClient({...f.options,mode:'legacy'}));
- assert.throws(()=>createUnifiedStageClient({...f.options,distributionUrl:'http://example.invalid'}));
- assert.throws(()=>createUnifiedStageClient({...f.options,gasUrl:'https://gas.example.invalid/?key=secret'}));
+ assert.throws(()=>createUnifiedJournalClient({...f.options,mode:'legacy'}));
+ assert.throws(()=>createUnifiedJournalClient({...f.options,distributionUrl:'http://example.invalid'}));
+ assert.throws(()=>createUnifiedJournalClient({...f.options,gasUrl:'https://gas.example.invalid/?key=secret'}));
  assert.match(c.eventsUrl(),/\/events\?t=v+/);
  assert.equal((await c.read()).head.latestId,id(2));
  assert.equal((await c.show(id(1))).selectedId,id(1));
  assert.equal((await c.read()).selectedId,id(1));
  assert.equal(c.status().head.latestId,id(2));
  assert.equal((await c.history(id(1))).id,id(1));
- await c.onEvent({action:'show_history',id:id(2),cursor:12});
+ await c.onEvent({action:'show_history',generation,id:id(2),cursor:12});
  assert.equal(c.status().selectedId,id(2));
- await c.onEvent({action:'show_history',id:id(1),cursor:11});
+ await c.onEvent({action:'show_history',generation,id:id(1),cursor:11});
  assert.equal(c.status().selectedId,id(2));
  assert.equal(f.map.size,0);
 });
@@ -100,7 +100,7 @@ test('storage write failure prevents every network mutation; missing storage and
  f.storage.setItem=()=>{throw Error('quota');};
  const count=f.requests.length;await assert.rejects(c.submit(op),/quota/);assert.equal(f.requests.length,count);
  assert.equal(await c.retry(),null);
- assert.throws(()=>createUnifiedStageClient({...f.options,storage:null}));
+ assert.throws(()=>createUnifiedJournalClient({...f.options,storage:null}));
 });
 test('HTTP authorization rejection never sends a fallback operation; explicit retry uses original op',async()=>{
  const f=fixture(),c=f.client();await c.read();const op=c.prepare('edit',{id:id(1),expectedVersion:1,board:board('new')});
@@ -131,14 +131,14 @@ test('Web Locks guard each durable scope across tabs, including receipt clearing
  await assert.rejects(b.submit(other),/operation not ready/);
  f.storage.removeItem=()=>{};await assert.rejects(b.acknowledge(op.opId),/local receipt not cleared/);
  assert.equal(b.status().pending.op.opId,op.opId);
- assert.throws(()=>createUnifiedStageClient({...f.options,locks:null}));
- const defaultLocks=()=>createUnifiedStageClient({...f.options,locks:undefined});
+ assert.throws(()=>createUnifiedJournalClient({...f.options,locks:null}));
+ const defaultLocks=()=>createUnifiedJournalClient({...f.options,locks:undefined});
  if(typeof globalThis.navigator?.locks?.request==='function')assert.doesNotThrow(defaultLocks);else assert.throws(defaultLocks);
 });
 test('staging endpoints, input readiness, invalid local records and storage readback are fail closed',async()=>{
  const f=fixture(),c=f.client();
- assert.throws(()=>createUnifiedStageClient({...f.options,gasUrl:f.options.distributionUrl}));
- assert.doesNotThrow(()=>createUnifiedStageClient({...f.options,synthetic:true,distributionUrl:'http://127.0.0.1:8080'}));
+ assert.throws(()=>createUnifiedJournalClient({...f.options,gasUrl:f.options.distributionUrl}));
+ assert.doesNotThrow(()=>createUnifiedJournalClient({...f.options,synthetic:true,distributionUrl:'http://127.0.0.1:8080'}));
  assert.throws(()=>c.prepare('publish',{board:board('x')}));
  await c.read();assert.throws(()=>c.prepare('edit',{id:id(1),expectedVersion:1,board:null}),/invalid operation/);
  assert.throws(()=>c.prepare('invalid'));
@@ -149,10 +149,10 @@ test('staging endpoints, input readiness, invalid local records and storage read
 test('empty history, equal-order tie and selected deletion; SSE fetches newly referenced ID',async()=>{
  const f=fixture(),c=f.client();f.rows([]);assert.equal((await c.read()).head.latestId,null);
  f.rows([{...record(2),order:1},record(1)]);
- await c.onEvent({action:'show_history',id:id(2),cursor:11});
+ await c.onEvent({action:'show_history',generation,id:id(2),cursor:11});
  assert.equal(c.status().selectedId,id(2));
- f.rows([record(1)]);await c.onEvent({action:'journal_committed'});assert.equal(c.status().selectedId,id(1));
- f.raw(response({ok:true,action:'bad'}));await assert.rejects(c.show(id(1+1)),/not found/);
+ f.rows([record(1)]);await c.onEvent({action:'journal_committed',generation});assert.equal(c.status().selectedId,id(1));
+ f.raw(response({ok:true,generation,action:'bad'}));await assert.rejects(c.show(id(1+1)),/not found/);
 });
 test('invalid canonical read and history response do not replace confirmed head',async()=>{
  const f=fixture(),c=f.client();await c.read();
@@ -206,18 +206,18 @@ test('GAS ahead with a different receipt cannot poison shared FIFO with stale op
 });
 test('publish receipt uses explicit eviction field; bad shared display response does not select record',async()=>{
  const f=fixture(),c=f.client();await c.read();
- f.raw(response({ok:true,action:'bad'}));await assert.rejects(c.show(id(1)),/invalid display acknowledgement/);
+ f.raw(response({ok:true,generation,action:'bad'}));await assert.rejects(c.show(id(1)),/invalid display acknowledgement/);
  const op=c.prepare('publish',{board:board('x')});assert.equal(op.evictId,null);
  assert.equal((await c.submit(op)).status,'committed');
 });
 
 test('stage GAS timeout is independently bounded and does not lengthen distributor deadline',async()=>{
  const f=fixture();
- for(const value of [4999,90001,90000.5,'90000',null])assert.throws(()=>createUnifiedStageClient({...f.options,gasTimeoutMs:value}));
+ for(const value of [4999,90001,90000.5,'90000',null])assert.throws(()=>createUnifiedJournalClient({...f.options,gasTimeoutMs:value}));
  const calls=[],original=AbortSignal.timeout;
  AbortSignal.timeout=ms=>{calls.push(ms);return original(ms);};
  try{
-  f.gasHead();const c=createUnifiedStageClient({...f.options,timeoutMs:5000,gasTimeoutMs:90000});await c.read();
+  f.gasHead();const c=createUnifiedJournalClient({...f.options,timeoutMs:5000,gasTimeoutMs:90000});await c.read();
   assert.deepEqual(calls,[5000]);f.offline(true);await c.read();
   assert.deepEqual(calls,[5000,5000,90000]);
  }finally{AbortSignal.timeout=original;}
@@ -229,7 +229,7 @@ const holdUntilAbort=(signal,onAbort)=>new Promise((resolve,reject)=>{
 test('durable local draft is reported immediately; recovered distributor interrupts slow GAS read',async()=>{
  const f=fixture(),notifications=[],sent=[];let aborted=false;
  const original=f.options.fetch;
- const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,onPending:d=>notifications.push(d),fetch:async(url,opts)=>{
+ const c=createUnifiedJournalClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,onPending:d=>notifications.push(d),fetch:async(url,opts)=>{
   const b=JSON.parse(opts.body);if(b.action==='journal_apply')sent.push(b.op);
   if(b.action==='journal_pending_read'){f.offline(false);return holdUntilAbort(opts.signal,()=>aborted=true);}
   return original(url,opts);
@@ -243,7 +243,7 @@ test('durable local draft is reported immediately; recovered distributor interru
 });
 test('recovery interrupts an ambiguous GAS accept without inventing a second operation ID',async()=>{
  const f=fixture(),sent=[],accepted=[];let aborted=false;
- const original=f.options.fetch,c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
+ const original=f.options.fetch,c=createUnifiedJournalClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
   const b=JSON.parse(opts.body);
   if(b.action==='journal_apply')sent.push(b.op);
   if(b.action==='journal_pending_accept'){
@@ -260,7 +260,7 @@ test('recovery interrupts an ambiguous GAS accept without inventing a second ope
 test('slow GAS can still finish while distributor remains down or is temporarily replaying pending work',async()=>{
  for(const recovering of [false,true]){
   const f=fixture(),notifications=[],sent=[];const original=f.options.fetch;
-  const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,onPending:d=>notifications.push(d),fetch:async(url,opts)=>{
+  const c=createUnifiedJournalClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,onPending:d=>notifications.push(d),fetch:async(url,opts)=>{
    const b=JSON.parse(opts.body);if(b.action==='journal_apply')sent.push(b.op);
    if(b.action==='journal_pending_read'){if(recovering){f.offline(false);f.deny('pending recovery');}await delay(30);}
    return original(url,opts);
@@ -273,7 +273,7 @@ test('slow GAS can still finish while distributor remains down or is temporarily
 });
 test('explicit conflict from recovered distributor preserves the draft and stops GAS fallback',async()=>{
  const f=fixture();let aborted=false;const original=f.options.fetch;
- const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
+ const c=createUnifiedJournalClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
   const b=JSON.parse(opts.body);if(b.action==='journal_pending_read'){f.offline(false);f.deny('snapshot conflict');return holdUntilAbort(opts.signal,()=>aborted=true);}
   return original(url,opts);
  }});
@@ -284,7 +284,7 @@ test('explicit conflict from recovered distributor preserves the draft and stops
 test('slow GAS read and history fetch are interruptible by the recovered distributor',async()=>{
  for(const kind of ['read','history']){
   const f=fixture();let aborted=false;const original=f.options.fetch;
-  const c=createUnifiedStageClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
+  const c=createUnifiedJournalClient({...f.options,timeoutMs:5,gasTimeoutMs:90000,fetch:async(url,opts)=>{
    const b=JSON.parse(opts.body);if(b.action==='journal_pending_read'){f.offline(false);return holdUntilAbort(opts.signal,()=>aborted=true);}
    return original(url,opts);
   }});
@@ -294,15 +294,15 @@ test('slow GAS read and history fetch are interruptible by the recovered distrib
  }
 });
 test('notification callback failure cannot erase an already persisted draft',async()=>{
- const f=fixture(),c=createUnifiedStageClient({...f.options,onPending:()=>{throw Error('view removed');}});
+ const f=fixture(),c=createUnifiedJournalClient({...f.options,onPending:()=>{throw Error('view removed');}});
  await c.read();const op=c.prepare('delete',{id:id(2),expectedVersion:1});
  assert.equal((await c.submit(op)).status,'committed');await c.acknowledge(op.opId);assert.equal(c.status().pending,null);
- assert.throws(()=>createUnifiedStageClient({...f.options,onPending:null}));
+ assert.throws(()=>createUnifiedJournalClient({...f.options,onPending:null}));
 });
 
 test('late GAS response after recovery cannot replace confirmed distributor state',async()=>{
  const f=fixture();let done=false;const original=f.options.fetch;
- const c=createUnifiedStageClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
+ const c=createUnifiedJournalClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
   if(JSON.parse(opts.body).action==='journal_pending_read'){f.offline(false);await delay(30);done=true;}
   return original(url,opts);
  }});
@@ -311,8 +311,8 @@ test('late GAS response after recovery cannot replace confirmed distributor stat
 });
 test('invalid recovered distributor snapshot rejects and cancels outstanding GAS',async()=>{
  const f=fixture();let aborted=false;const original=f.options.fetch;
- const c=createUnifiedStageClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
-  if(JSON.parse(opts.body).action==='journal_pending_read'){f.offline(false);f.raw(new Response(JSON.stringify({ok:true,unified:false})));return holdUntilAbort(opts.signal,()=>aborted=true);}
+ const c=createUnifiedJournalClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
+  if(JSON.parse(opts.body).action==='journal_pending_read'){f.offline(false);f.raw(new Response(JSON.stringify({ok:true,generation,unified:false})));return holdUntilAbort(opts.signal,()=>aborted=true);}
   return original(url,opts);
  }});
  await c.read();f.offline(true);await assert.rejects(c.read(),/invalid distributor snapshot/);assert.equal(aborted,true);
@@ -321,12 +321,12 @@ test('invalid recovered distributor snapshot rejects and cancels outstanding GAS
 test('caller can cancel background GAS read or history without sending a write',async()=>{
  for(const kind of ['read','history','event']){
   const f=fixture();let started,aborted=false;const waiting=new Promise(r=>started=r),original=f.options.fetch;
-  const c=createUnifiedStageClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
+  const c=createUnifiedJournalClient({...f.options,timeoutMs:5,fetch:async(url,opts)=>{
    if(JSON.parse(opts.body).action==='journal_pending_read'){started();return holdUntilAbort(opts.signal,()=>aborted=true);}
    return original(url,opts);
   }});
   await c.read();f.offline(true);const stop=new AbortController();
-  const r=kind==='read'?c.read(stop.signal):kind==='history'?c.history(id(1),stop.signal):c.onEvent({action:'journal_committed'},stop.signal);
+  const r=kind==='read'?c.read(stop.signal):kind==='history'?c.history(id(1),stop.signal):c.onEvent({action:'journal_committed',generation},stop.signal);
   await waiting;stop.abort();await assert.rejects(r,/stage transport unavailable/);assert.equal(aborted,true);assert.equal(f.gasPending(),null);
  }
 });
