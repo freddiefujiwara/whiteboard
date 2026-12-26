@@ -79,8 +79,11 @@ try {
 
   await check('セッションが保存され、リロード後もログイン不要', async () => {
     const saved = await page.evaluate(() => localStorage.getItem('wb-session'));
-    assert.ok(saved && JSON.parse(saved).viewToken === token && JSON.parse(saved).fixture.adminToken === undefined && JSON.parse(saved).credential === undefined);
-    assert.match(JSON.parse(saved).sessionToken,/^[a-f0-9]{64}$/);
+    assert.ok(saved);
+    const parsed=JSON.parse(saved);
+    assert.equal(parsed.viewToken,token);
+    for(const forbidden of ['adminToken','credential','fixture'])assert.equal(Object.hasOwn(parsed,forbidden),false,forbidden+' must not be persisted');
+    assert.match(parsed.sessionToken,/^[a-f0-9]{64}$/);
     assert.equal(await page.locator('#display-link').getAttribute('aria-current'), 'page');
     assert.equal(await page.locator('#post-link').isVisible(), true);
     assert.equal(await page.locator('#magic-link').isVisible(), true);
