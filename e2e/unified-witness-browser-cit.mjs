@@ -23,12 +23,15 @@ const proxy=(req,res,target)=>{
  res.on('close',()=>up.destroy());req.pipe(up);
 };
 async function pages(f,t){
- const screenB={blocked:false,connections:0,streams:new Set()};
+ const screenB={blocked:false,connections:0,retryResponses:0,streams:new Set()};
  let origin;const server=createServer(async(req,res)=>{
   const url=new URL(req.url,origin);
   if(url.pathname==='/whiteboard/realtime'||url.pathname==='/whiteboard/realtime/events'){
    if(url.pathname.endsWith('/events')&&req.headers['x-cit-screen']==='b'){
-    if(screenB.blocked){res.writeHead(503).end();return;}
+    // An EventSource HTTP 503 is terminal in Chromium, unlike a broken
+    // connection. A valid short SSE response with EOF keeps native retry
+    // semantics while deliberately delivering no board notifications.
+    if(screenB.blocked){screenB.retryResponses++;res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'}).end('retry: 250\n\n');return;}
     screenB.connections++;screenB.streams.add(res);res.once('close',()=>screenB.streams.delete(res));
    }
    return proxy(req,res,f.url+(url.pathname.endsWith('/events')?'/events':'')+url.search);
@@ -85,6 +88,7 @@ test('normal /whiteboard/ and /post/: actual witnessed daemon, GAS RSA projectio
  await publish(p,'二番目の図');await text(a,'二番目の図');
  assert.equal(await b.locator('#wb-text-title').textContent(),'最初の図');
  readsBlocked=false;await text(b,'二番目の図');assert.ok(reads>0);
+ await eventually(()=>screenB.retryResponses>0,'B native EventSource retry while stream blocked');
  screenB.blocked=false;await eventually(()=>screenB.connections>oldConnections&&screenB.streams.size>0,'B SSE reconnect',15000);
  await b.unroute('**/whiteboard/realtime',readRoute);await b.unroute('**/whiteboard/gas',readRoute);
  const second=currentId(a);assert.notEqual(second,first);
@@ -157,7 +161,7 @@ test('normal /whiteboard/ and /post/: actual witnessed daemon, GAS RSA projectio
 // A pending mutation must not render as confirmed until its receipt exists.
 async function parity(t){
  const f=await fixture(t);f.launch();await f.ready();
- const origin=await pages(f,t),browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});
+ const {origin}=await pages(f,t),browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});
  t.after(()=>browser.close());
  const base=origin+'/whiteboard/',head=()=>f.readDisk().head,rows=()=>head().state.records;
  const settled=()=>eventually(()=>f.readDisk().ackedSeq===head().state.seq,'all exact witnessed projections settled',15000);
