@@ -3,7 +3,7 @@ import {createUnsentStore,installHeldInputViewer,includeLegacyRecovery} from './
 import {installSharedPicker} from './shared-picker.mjs';
 import {showHistoryArrows,hasLocalGutters} from './viewer-history.mjs';
 import {boardRoute,historyId} from './history-sync.mjs';
-import {validatePost} from './post-transport.mjs';
+import {validatePost} from './board-validation.mjs';
 
 import {pendingLabel} from './journal-labels.mjs';
 const empty={schema:1,demo:true,objects:[]};

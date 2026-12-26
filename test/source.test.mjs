@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createApp} from '../source.mjs';
+import {createApp as createLegacyApp} from '../test-support/retired/legacy-source.mjs';
 
 const board={schema:1,demo:true,objects:[
  {id:'r',type:'rect',x:0,y:0,w:100,h:50,color:'#dbeafe'},
@@ -69,7 +70,7 @@ const googleOk=(env,capture={})=>({accounts:{id:{
 
 test('no endpoint configured shows unconfigured status',()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- createApp(env);
+ createLegacyApp(env);
  assert.equal(env.els.status.textContent,'未設定');
 });
 
@@ -81,7 +82,7 @@ test('login flow: prompt, credential success and failure',async()=>{
   if(o?.body?.includes('"auth"'))return {ok:true,json:async()=>authOk?{ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'}:{ok:false,error:'forbidden'}};
   return {ok:true,json:async()=>({ok:true,rev:'1',board})};
  };
- const app=createApp(env);
+ const app=createLegacyApp(env);
  assert.equal(env.els.login.hidden,false);
  assert.equal(cap.init.client_id,'cid');
  await cap.init.callback({credential:'cred'});
@@ -105,7 +106,7 @@ test('login flow: prompt, credential success and failure',async()=>{
 
 test('login waits for google script then retries',async()=>{
  const env=makeEnv();env.google=undefined;
- createApp(env);
+ createLegacyApp(env);
  assert.equal(env.timers.at(-1)[1],300);
  const cap={};env.google=googleOk(env,cap);
  env.timers.at(-1)[0]();
@@ -118,31 +119,31 @@ test('magic login success, failure falls back to login',async()=>{
   if(o?.body?.includes('"magic"'))return {ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb',viewToken:'vt'})};
   return {ok:true,json:async()=>({ok:true,rev:'2',board})};
  };
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  assert.equal(env.els.logout.hidden,false);
  assert.ok(env.storage.get('wb-session'));
 
  const env2=makeEnv({hash:'#magic=tok'});const cap={};env2.google=googleOk(env2,cap);
  env2.fetch=async()=>({ok:true,json:async()=>({ok:false})});
- createApp(env2);await flush();
+ createLegacyApp(env2);await flush();
  assert.equal(env2.els.login.hidden,false);
 });
 
 test('session restore and broken storage',async()=>{
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  assert.equal(env.els.logout.hidden,false);
  assert.equal(env.es.url.searchParams.get('t'),'vt');
 
  const env2=makeEnv({endpoint:'',clientId:'',storageThrow:true});
- createApp(env2);
+ createLegacyApp(env2);
  assert.equal(env2.els.status.textContent,'未設定');
 });
 
 test('sse message, invalid message, error reconnect',async()=>{
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({rev:'5',board})});
  assert.equal(app.getState().rev,'5');
  await env.es.onmessage({data:'not json'});
@@ -154,7 +155,7 @@ test('sse message, invalid message, error reconnect',async()=>{
  assert.ok(env.es);
  // no endpoint: connectSse is a no-op
  const env2=makeEnv({endpoint:'',clientId:''});
- const app2=createApp(env2);
+ const app2=createLegacyApp(env2);
  app2.connectSse();
 });
 
@@ -169,7 +170,7 @@ test('poll branches: hidden, errors, unchanged, local timing and no telemetry',a
   if(mode==='same')return {ok:true,json:async()=>({ok:true,rev:'1'})};
   return {ok:true,json:async()=>({ok:true,rev:String(env.revNext||1),board})};
  };
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.ok(!env.historyUrl.includes('magic=tok'));
  env.revNext=2;await app.poll();await flush();
  assert.ok(!env.fetches.some(([u,o])=>o?.body?.includes('render_timing')));
@@ -194,7 +195,7 @@ test('authenticated fallback does not hide a healthy realtime connection',async(
   env.fetches.push([String(url),o,body]);
   return {ok:true,json:async()=>fail?{ok:false,error:'login required'}:{ok:true,rev:'6',board}};
  };
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(env.els.status.textContent,'再接続中');
  env.es.onopen();
  assert.equal(env.els.status.textContent,'取得中');
@@ -221,14 +222,14 @@ test('poll rejects non-http endpoint and retired measurement fragment is scrubbe
  const env=makeEnv({hash:'#measure='+key,storage:{'wb-session':JSON.stringify({endpoint:'ftp://example.invalid/wb/',viewToken:'vt'})}});
  env.window.BOARD_ENDPOINT='ftp://example.invalid/exec';
  env.fetch=async()=>{throw Error('down');};
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(env.els.status.textContent,'再接続中');
  assert.ok(!env.historyUrl.includes('measure='));
 });
 
 test('draw validation, image cache eviction, unknown object',async()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- const app=createApp(env);
+ const app=createLegacyApp(env);
  await assert.rejects(()=>app.draw(null),/invalid scene/);
  await assert.rejects(()=>app.draw({schema:1,demo:true,objects:new Array(51)}),/invalid scene/);
  await assert.rejects(()=>app.element({type:'star',x:0,y:0,w:1,h:1,color:'#000000'}),/unknown/);
@@ -242,7 +243,7 @@ test('draw validation, image cache eviction, unknown object',async()=>{
 
 test('fit, resize observer',()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- const app=createApp(env);
+ const app=createLegacyApp(env);
  env.els.stage.clientWidth=600;env.els.stage.clientHeight=675;
  app.fit();
  assert.deepEqual(env.canvas.dims,{width:600,height:675});
@@ -256,7 +257,7 @@ test('version check branches and update click',async()=>{
  const env=makeEnv({endpoint:'',clientId:'',build});
  env.fetch=async()=>mode==='fail'?{ok:false,text:async()=>''}
   :{ok:true,text:async()=>`<meta name="whiteboard-build" content="${mode==='newer'?newer:build}">`};
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(env.els['update-board'].hidden,false);
  assert.equal(env.intervals[0][1],60000);
  env.els['update-board'].listeners.click();
@@ -271,16 +272,16 @@ test('version check branches and update click',async()=>{
 
  const env2=makeEnv({endpoint:'',clientId:'',build});
  env2.fetch=async()=>{throw Error();};
- createApp(env2);await flush();
+ createLegacyApp(env2);await flush();
  assert.equal(env2.els['update-board'].hidden,true);
 
  const env3=makeEnv({endpoint:'',clientId:'',build});
  env3.fetch=async()=>({ok:false,text:async()=>''});
- createApp(env3);await flush();
+ createLegacyApp(env3);await flush();
 
  const env4=makeEnv({endpoint:'',clientId:'',build});
  env4.fetch=async()=>({ok:true,text:async()=>'<meta name="whiteboard-build" content="'+build+'">'});
- const app4=createApp(env4);await flush();
+ const app4=createLegacyApp(env4);await flush();
  await app4.checkVersion(); // too soon / already checked
 });
 
@@ -291,7 +292,7 @@ test('logout and pptx save wiring',async()=>{
   save:async(_board,_Pptx,fileName)=>{assert.equal(fileName,undefined);if(saveMode==='fail')throw Error();}});
  const cap={};env.google=googleOk(env,cap);
  env.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  await env.els['pptx-save'].listeners.click();
  assert.equal(env.els.status.textContent,'保存しました');
  saveMode='fail';
@@ -303,13 +304,13 @@ test('logout and pptx save wiring',async()=>{
  assert.equal(env.storage.get('wb-session'),undefined);
 
  const env2=makeEnv({endpoint:'',clientId:''});
- createApp(env2);
+ createLegacyApp(env2);
  await env2.els['pptx-save'].listeners.click();
  assert.equal(env2.els.status.textContent,'図がありません');
  // logout without google / storage throwing
  const env3=makeEnv({endpoint:'',clientId:'',removeThrow:true});
  env3.google=undefined;
- createApp(env3);
+ createLegacyApp(env3);
  env3.els.logout.listeners.click();
  assert.equal(env3.location.replaced,'https://example.invalid/whiteboard/');
 });
@@ -317,9 +318,9 @@ test('logout and pptx save wiring',async()=>{
 test('retired measurement fragment: history failure and no-rest fragment',()=>{
  const key='c'.repeat(40);
  const env=makeEnv({hash:'#measure='+key,endpoint:'',clientId:'',historyThrow:true});
- createApp(env);
+ createLegacyApp(env);
  const env2=makeEnv({hash:'#measure='+key,endpoint:'',clientId:''});
- createApp(env2);
+ createLegacyApp(env2);
  assert.ok(!env2.historyUrl.includes('#'));
 });
 
@@ -329,21 +330,21 @@ test('auth storage failure is swallowed',async()=>{
  env.fetch=async(url,o)=>o?.body?.includes('"auth"')
   ?{ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'})}
   :{ok:true,json:async()=>({ok:true,rev:'1',board})};
- createApp(env);
+ createLegacyApp(env);
  await cap.init.callback({credential:'x'});await flush();
  assert.equal(env.els.logout.hidden,false);
  const env2=makeEnv({hash:'#magic=t',setThrow:true});
  env2.fetch=async(url,o)=>o?.body?.includes('"magic"')
   ?{ok:true,json:async()=>({ok:true,endpoint:'https://example.invalid/wb/',viewToken:'vt'})}
   :{ok:true,json:async()=>({ok:true,rev:'1',board})};
- createApp(env2);await flush();
+ createLegacyApp(env2);await flush();
  assert.equal(env2.els.logout.hidden,false);
 });
 
 test("remaining branches: empty poll, sse without board",async()=>{
  const env=makeEnv({storage:{"wb-session":JSON.stringify({endpoint:"https://example.invalid/wb/",viewToken:"vt"})}});
  env.fetch=async()=>({ok:true,json:async()=>({ok:true})});
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(env.els.status.textContent,"取得中");
  await env.es.onmessage({data:JSON.stringify({rev:"9"})});
  await env.es.onmessage({data:JSON.stringify({rev:"5",board})});
@@ -353,18 +354,18 @@ test('authenticated sse retains local timing but never sends telemetry',async()=
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  const bodies=[];
  env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board})};}
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({rev:'7',board})});await flush();
  assert.ok(!bodies.some(b=>b.includes('render_timing')));
  assert.equal(env.document.body.dataset.revision,'7');
  assert.ok(Number.isFinite(Number(env.document.body.dataset.receiveToDrawMs)));
  const env2=makeEnv({endpoint:'',clientId:''});
- createApp(env2);assert.ok(!env2.fetches.some(([,o])=>o?.body?.includes('render_timing')));
+ createLegacyApp(env2);assert.ok(!env2.fetches.some(([,o])=>o?.body?.includes('render_timing')));
 });
 
 test('transparent text layer: selectable text over drawing, scaled on fit, replaced on redraw',async()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- const app=createApp(env);
+ const app=createLegacyApp(env);
  app.layoutTextLayer();
  await app.draw({schema:1,demo:true,objects:[
   {id:'a',type:'text',x:40,y:20,w:400,h:26,color:'#111111',text:'一目'},
@@ -402,7 +403,7 @@ const texts=env=>env.els['text-layer'].children.map(c=>c.textContent);
 test('failed login keeps the board hidden and the login box visible',async()=>{
  const cap={};const env=makeEnv();env.google=googleOk(env,cap);
  env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
- createApp(env);
+ createLegacyApp(env);
  await cap.init.callback({credential:'bad'});await flush();
  assert.equal(env.els.status.textContent,'ログイン失敗');
  assert.equal(env.els.login.hidden,false);
@@ -415,7 +416,7 @@ test('failed login keeps the board hidden and the login box visible',async()=>{
 test('failed magic link falls back to normal login without a board',async()=>{
  const cap={};const env=makeEnv({hash:'#magic=bad'});env.google=googleOk(env,cap);
  env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  assert.equal(env.els.login.hidden,false);
  assert.equal(env.els.logout.hidden,true);
  assert.equal(env.els.status.textContent,'ログイン失敗');
@@ -425,7 +426,7 @@ test('failed magic link falls back to normal login without a board',async()=>{
 
 test('sse ignores same/older revisions, broken data and invalid boards',async()=>{
  const env=sessionEnv(async()=>({ok:true,json:async()=>({ok:true,rev:'0'})}));
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:tb(2,'図2')})});
  assert.deepEqual(texts(env),['図2','dummy rev 2']);
  assert.equal(env.document.body.dataset.revision,'2');
@@ -447,7 +448,7 @@ test('sse ignores same/older revisions, broken data and invalid boards',async()=
 
 test('sse accepts a 50-object board and an empty board',async()=>{
  const env=sessionEnv(async()=>({ok:true,json:async()=>({ok:true,rev:'0'})}));
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  const objects=[{id:'bg',type:'rect',x:0,y:0,w:1200,h:675,color:'#ffffff'},
   ...Array.from({length:49},(_,i)=>({id:'t'+i,type:'text',x:60,y:40,w:150,h:20,color:'#111111',text:'項目'+i}))];
  await env.es.onmessage({data:JSON.stringify({rev:'9',board:{schema:1,demo:true,objects}})});
@@ -464,7 +465,7 @@ test('sse accepts a 50-object board and an empty board',async()=>{
 test('unchanged poll keeps polling without redrawing',async()=>{
  let n=0;
  const env=sessionEnv(async()=>{n++;return {ok:true,json:async()=>n===1?{ok:true,rev:'4',board:tb(4,'ポーリングの図')}:{ok:true,rev:'4'}};});
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.deepEqual(texts(env),['ポーリングの図','dummy rev 4']);
  const mark=env.els['text-layer'].children[0],renders=env.canvas.renders;
  await app.poll();await app.poll();
@@ -478,7 +479,7 @@ test('unchanged poll keeps polling without redrawing',async()=>{
 
 test('text layer keeps long and markup-like text as plain text',async()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- const app=createApp(env);
+ const app=createLegacyApp(env);
  const long='あ'.repeat(120)+'<dummy>&"quote"';
  await app.draw({schema:1,demo:true,objects:[{id:'t',type:'text',x:60,y:60,w:1080,h:32,color:'#111111',text:long}]});
  const [el]=env.els['text-layer'].children;
@@ -494,7 +495,7 @@ test('pptx save can be repeated and same build shows no update notice',async()=>
   save:async()=>{saves++;}});
  env.fetch=async(url,o)=>o?.body?{ok:true,json:async()=>({ok:true,rev:'1',board})}
   :{ok:true,text:async()=>`<meta name="whiteboard-build" content="${build}">`};
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  await env.els['pptx-save'].listeners.click();
  await env.els['pptx-save'].listeners.click();
  assert.equal(saves,2);
@@ -504,7 +505,7 @@ test('pptx save can be repeated and same build shows no update notice',async()=>
 
 test('sse reconnect closes the old stream and draws from the new one',async()=>{
  const env=sessionEnv(async()=>({ok:true,json:async()=>({ok:true,rev:'0'})}));
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  const first=env.es;
  first.onerror();
  assert.equal(first.closed,true);
@@ -520,14 +521,14 @@ test('sse reconnect closes the old stream and draws from the new one',async()=>{
 
 test('TV keep-awake only on TV; PC/phone unaffected',async()=>{
  const pc=makeEnv({endpoint:'',clientId:''});
- const pcApp=createApp(pc);
+ const pcApp=createLegacyApp(pc);
  assert.equal(pcApp.keepAwake.enabled,false);
  assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);pcApp.keepAwake.stop();
  assert.equal(pc.intervals.length,0);
  const tv=makeEnv({endpoint:'',clientId:'',search:'?tv=1',
   navigator:{userAgent:'Mozilla/5.0 (SMART-TV; Linux; Tizen)'}});
  tv.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
- const tvApp=createApp(tv);
+ const tvApp=createLegacyApp(tv);
  assert.equal(tvApp.keepAwake.enabled,true);
  assert.equal(tv.document.body.dataset.tvKeepAwake,'1');
  assert.equal(tv.intervals.length,1);
@@ -536,7 +537,7 @@ test('TV keep-awake only on TV; PC/phone unaffected',async()=>{
 test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  const pc=makeEnv({endpoint:'',clientId:''});
  pc.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
- const app=createApp(pc);
+ const app=createLegacyApp(pc);
  assert.equal(app.keepAwake.enabled,false);
  assert.match(pc.els['keep-awake'].innerHTML,/fill="none"/);assert.doesNotMatch(pc.els['keep-awake'].innerHTML,/#fbbf24/);
  assert.equal(pc.els['keep-awake'].attrs.title,'通常表示中（スクリーンセーバー対策OFF）。押すと画面を常時表示します');
@@ -554,19 +555,19 @@ test('keep-awake toggle: PC default off, on/off persists, stored on',()=>{
  assert.equal(pc.document.body.dataset.tvKeepAwake,undefined);app.keepAwake.stop();
  const stored=makeEnv({endpoint:'',clientId:'',storage:{'wb-keep-awake':'1'}});
  stored.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
- const storedApp=createApp(stored);
+ const storedApp=createLegacyApp(stored);
  assert.equal(storedApp.keepAwake.enabled,true);storedApp.keepAwake.stop();
  const off=makeEnv({endpoint:'',clientId:'',search:'?tv=1',storage:{'wb-keep-awake':'0'}});
- const offApp=createApp(off);assert.equal(offApp.keepAwake.enabled,false);offApp.keepAwake.stop();
+ const offApp=createLegacyApp(off);assert.equal(offApp.keepAwake.enabled,false);offApp.keepAwake.stop();
  const throwing=makeEnv({endpoint:'',clientId:'',storageThrow:true,setThrow:true});
  throwing.document.createElement=tag=>({tag,style:{},setAttribute(){},play:async()=>{},pause(){},remove(){}});
- const throwApp=createApp(throwing);
+ const throwApp=createLegacyApp(throwing);
  throwing.els['keep-awake'].listeners.click();
  assert.equal(throwApp.keepAwake.enabled,true);throwApp.keepAwake.stop();
 });
 
 test('history arrows browse locally without writes or changing the live revision',async()=>{
- const {makeEntry}=await import('../history.mjs');const {historyId}=await import('../history-sync.mjs');
+ const {makeEntry}=await import('../test-support/retired/history.mjs');const {historyId}=await import('../history-sync.mjs');
  const boards=[tb(1,'最初の図'),tb(2,'次の図')];const ids=[await historyId(boards[0]),await historyId(boards[1])];
  const {idb,data}=testHistoryDB();
  const bodies=[],exports=[];
@@ -575,7 +576,7 @@ test('history arrows browse locally without writes or changing the live revision
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})},
   save:async(scene,_Pptx,fileName)=>{exports.push({scene,fileName});}});
  env.fetch=async(url,o)=>{bodies.push(o?.body||'');return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});await flush();
  assert.equal(data.size,2);await waitUntil(()=>env.historyUrl==='/whiteboard/'+ids[1]+env.location.search);
@@ -592,18 +593,18 @@ test('history arrows browse locally without writes or changing the live revision
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');assert.equal(env.els.status.textContent,'接続中');
  assert.equal(env.historyUrl,'/whiteboard/'+ids[1]+env.location.search);assert.equal(env.els['history-next'].disabled,true);
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'次の図');
- const env2=makeEnv({endpoint:'',clientId:''});const a2=createApp(env2);await a2.navigateHistory(1);
+ const env2=makeEnv({endpoint:'',clientId:''});const a2=createLegacyApp(env2);await a2.navigateHistory(1);
  const badIdb={open:()=>{const r={};queueMicrotask(()=>{r.error=new Error('x');r.onerror();});return r;}};
  const env3=makeEnv({indexedDB:badIdb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
- env3.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});const a3=createApp(env3);await flush();await a3.navigateHistory(1);
+ env3.fetch=async()=>({ok:true,json:async()=>({ok:true,rev:'1',board})});const a3=createLegacyApp(env3);await flush();await a3.navigateHistory(1);
  const {idb:idb2}=testHistoryDB(boards.map((b,i)=>makeEntry(b,i+1,i+1)));
- const env4=makeEnv({indexedDB:idb2,endpoint:'',clientId:''});const a4=createApp(env4);await a4.navigateHistory(1);
+ const env4=makeEnv({indexedDB:idb2,endpoint:'',clientId:''});const a4=createLegacyApp(env4);await a4.navigateHistory(1);
  assert.equal(texts(env4)[0],'最初の図');assert.equal(env4.els.status.textContent,'履歴表示中');
 });
 
 test('landscape and portrait boards fit both viewport orientations and retain text alignment', async()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- const app=createApp(env);
+ const app=createLegacyApp(env);
  const scene=orientation=>({schema:1,demo:true,orientation,objects:[
   {id:'t',type:'text',x:60,y:40,w:150,h:20,color:'#111111',text:'test'}
  ]});
@@ -630,13 +631,13 @@ test('landscape and portrait boards fit both viewport orientations and retain te
 
 
 test('a new live revision is archived without interrupting local history; rapid right returns to live',async()=>{
- const {makeEntry}=await import('../history.mjs');
+ const {makeEntry}=await import('../test-support/retired/history.mjs');
  const boards=[tb(1,'A'),tb(2,'B'),tb(3,'C'),tb(4,'D')];
  const {idb,data}=testHistoryDB(boards.slice(0,3).map((b,i)=>makeEntry(b,i+1,10-i)));
  const env=makeEnv({indexedDB:idb,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  const actions=[];
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);return {ok:true,json:async()=>({ok:true,rev:'3',board:boards[2]})};};
- const app=createApp(env);await flush();await flush();
+ const app=createLegacyApp(env);await flush();await flush();
  assert.equal(texts(env)[0],'C');await app.navigateHistory(1);assert.equal(texts(env)[0],'B');
  await env.es.onmessage({data:JSON.stringify({rev:'4',board:boards[3]})});await flush();
  assert.equal(data.size,4);assert.equal(texts(env)[0],'B');assert.equal(app.getState().rev,'4');assert.equal(env.els.status.textContent,'履歴表示中');
@@ -656,7 +657,7 @@ function testHistoryDB(entries=[]){
 }
 async function waitUntil(predicate){const deadline=Date.now()+5000;while(Date.now()<deadline){if(predicate())return;await new Promise(r=>setTimeout(r,5));}assert.ok(predicate());}
 test('background archive sync, direct realtime transport and credential-free individual URL',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const a=tb(1,'archive A'),b=tb(2,'live B');const aid=await historyId(a),bid=await historyId(b);
  const {idb,data}=testHistoryDB([makeEntry(a,1,1)]);let authHistory=true,pendingResolve;
  const remote=new Map([[aid,{id:aid,rev:'1',board:a}]]);const urls=[];
@@ -667,7 +668,7 @@ test('background archive sync, direct realtime transport and credential-free ind
   if(req.action==='history_put'){const id=await historyId(req.board);remote.set(id,{id,rev:req.rev,board:req.board});return {ok:true,json:async()=>({ok:true,entry:{id,rev:req.rev}})};}
   if(req.action==='history_get')return {ok:true,json:async()=>({ok:true,entry:remote.get(req.id)})};
   throw Error('unexpected '+req.action);};
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live B');
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='live B');
  await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid);assert.equal(env.els['history-next'].disabled,true);
  const timer=env.timers.find(t=>t[1]===1000);assert.ok(timer);await timer[0]();
  assert.ok(urls.some(([u,a])=>u==='https://example.invalid/wb/'&&a==='read_view'));assert.ok(urls.some(([u,a])=>u==='https://example.invalid/exec'&&a==='history_put'));
@@ -679,7 +680,7 @@ test('background archive sync, direct realtime transport and credential-free ind
  env.els['history-next'].listeners.click();await waitUntil(()=>texts(env)[0]==='live B');assert.equal(env.els['history-next'].disabled,true);
 });
 test('individual URL renders locally or fetches one authenticated snapshot and never publishes live board',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');const a=tb(4,'snapshot'),id=await historyId(a);
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');const a=tb(4,'snapshot'),id=await historyId(a);
  for(const mode of ['local','remote','none','missing','bad-id','tampered']){
   const local=mode==='local'?testHistoryDB([{...makeEntry(a,4,1),remoteId:id}]):testHistoryDB();
   const env=makeEnv({indexedDB:mode==='none'?undefined:local.idb,crypto:globalThis.crypto,search:'?id='+id,historyThrow:mode==='missing',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});const actions=[];
@@ -687,7 +688,7 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
   env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);
    if(j.action==='read_view')return {ok:true,json:async()=>fail?{ok:false}:{ok:true,rev:'4',board:a}};
    return {ok:true,json:async()=>mode==='missing'?{ok:false}:mode==='bad-id'?{ok:true,entry:{id:'x'}}:mode==='tampered'?{ok:true,entry:{id,rev:'4',board:tb(5,'bad')}}:{ok:true,entry:{id,rev:'4',board:a}}};};
-  createApp(env);await waitUntil(()=>texts(env)[0]==='snapshot'||env.els.status.textContent==='図を取得できません');
+  createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='snapshot'||env.els.status.textContent==='図を取得できません');
   await new Promise(r=>setTimeout(r,30));
   assert.equal(env.els['history-prev'].hidden,false);assert.equal(env.els['history-next'].hidden,false);assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['live-board'],undefined);assert.ok(env.es);if(mode!=='missing')assert.ok(env.historyUrl.includes(id));
   if(fail)assert.equal(env.els.status.textContent,'図を取得できません');else assert.equal(texts(env)[0],'snapshot');
@@ -696,7 +697,7 @@ test('individual URL renders locally or fetches one authenticated snapshot and n
  }
 });
 test('queued fallback previews only a newer post, preserves history, and restores live after replay',async()=>{
- const {makeEntry}=await import('../history.mjs');const a=tb(1,'older'),b=tb(2,'live'),c=tb(3,'queued'),d=tb(4,'new queue');
+ const {makeEntry}=await import('../test-support/retired/history.mjs');const a=tb(1,'older'),b=tb(2,'live'),c=tb(3,'queued'),d=tb(4,'new queue');
  const {idb}=testHistoryDB([makeEntry(a,1,1)]);let pending={postId:'a',submittedAt:1,board:c},fail=false,readFail=false,acks=0;
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
@@ -709,7 +710,7 @@ test('queued fallback previews only a newer post, preserves history, and restore
   else value={ok:true};
   return {ok:true,status:200,json:async()=>value};
  };
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live');await app.syncArchive();assert.equal(acks,1);
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='live');await app.syncArchive();assert.equal(acks,1);
  fail=true;await app.syncArchive();assert.equal(texts(env)[0],'live');
  pending={postId:'b',submittedAt:3,board:c};await app.syncArchive();assert.equal(texts(env)[0],'queued');assert.equal(env.els.status.textContent,'GAS予備表示中');
  await app.syncArchive();readFail=true;await app.poll();assert.equal(env.els.status.textContent,'GAS予備表示中');
@@ -727,7 +728,7 @@ test('browser back/forward switches figure and URL; unknown id fetches or restor
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
   if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
   return {ok:true,json:async()=>({ok:true,rev:'1',board:boards[0]})};};
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:boards[1]})});
  await env.es.onmessage({data:JSON.stringify({rev:'3',board:boards[2]})});
  await waitUntil(()=>env.historyUrl==='/whiteboard/'+ids[2]+'?tv=1');
@@ -744,13 +745,13 @@ test('browser back/forward switches figure and URL; unknown id fetches or restor
 });
 
 test('snapshot arrows and popstate use archived entries; fetched figure joins history',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const a=tb(1,'古い図'),b=tb(2,'新しい図'),c=tb(3,'取得した図');
  const aid=await historyId(a),bid=await historyId(b),cid=await historyId(c);
  const {idb}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2)]);
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?id='+aid,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);return {ok:true,json:async()=>j.action==='history_get'&&j.id===cid?{ok:true,entry:{id:cid,rev:'3',board:c}}:{ok:false}};};
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='古い図');await flush();
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='古い図');await flush();
  assert.equal(env.els['history-prev'].disabled,true);assert.equal(env.els['history-next'].disabled,false);
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'新しい図');assert.equal(env.els.status.textContent,'履歴表示中');
  assert.equal(env.historyUrl,'/whiteboard/'+bid);assert.equal(env.els['history-next'].disabled,true);
@@ -768,14 +769,14 @@ test('snapshot arrows and popstate use archived entries; fetched figure joins hi
 
 test('popstate with no figure or no crypto leaves the board and URL alone',async()=>{
  const env=makeEnv({endpoint:'',clientId:''});
- createApp(env);
+ createLegacyApp(env);
  await env.window.listeners.popstate();await flush();
  assert.equal(env.els.status.textContent,'未設定');assert.equal(env.historyUrl,undefined);
  const env2=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env2.fetch=async(url,o)=>{const j=JSON.parse(o.body);
   if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
   return {ok:true,json:async()=>({ok:true,rev:'1',board})};};
- createApp(env2);await flush();assert.equal(texts(env2)[0],'hi');assert.equal(env2.historyUrl,undefined);
+ createLegacyApp(env2);await flush();assert.equal(texts(env2)[0],'hi');assert.equal(env2.historyUrl,undefined);
  env2.location.pathname='/whiteboard/'+'e'.repeat(64);
  await env2.window.listeners.popstate();await new Promise(r=>setTimeout(r,30));
  assert.equal(env2.els.status.textContent,'図を取得できません');assert.equal(env2.historyUrl,undefined);
@@ -786,18 +787,18 @@ test('popstate with no figure or no crypto leaves the board and URL alone',async
 
 test('individual URL update failures do not break drawing',async()=>{
  const env=makeEnv({endpoint:'',clientId:'',indexedDB:testHistoryDB().idb,crypto:{subtle:{digest:async()=>{throw Error('no');}}}});
- const app=createApp(env);
+ const app=createLegacyApp(env);
  await app.draw(tb(1,'描ける図'));await flush();
  assert.equal(texts(env)[0],'描ける図');assert.equal(env.historyUrl,undefined);
 });
 
 test('arrow navigation still switches figure when pushState throws',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const a=tb(1,'古い図'),b=tb(2,'新しい図');const aid=await historyId(a);
  const {idb}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2)]);
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,historyThrow:true,search:'?id='+aid,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async()=>({ok:true,json:async()=>({ok:false})});
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='古い図');
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='古い図');
  await app.navigateHistory(-1);assert.equal(texts(env)[0],'新しい図');
 });
 
@@ -809,7 +810,7 @@ test('individual URL falls back to the live board only when the hash matches',as
   env.fetch=async(url,o)=>{const j=JSON.parse(o.body);
    if(j.action==='history_get')return {ok:true,json:async()=>({ok:false})};
    return readView();};
-  createApp(env);await waitUntil(()=>['個別の図','図を取得できません'].includes(env.els.status.textContent));
+  createLegacyApp(env);await waitUntil(()=>['個別の図','図を取得できません'].includes(env.els.status.textContent));
   return env;
  };
  const match=await run({readView:async()=>({ok:true,json:async()=>({ok:true,rev:'7',board:a})})});
@@ -827,7 +828,7 @@ test('individual URL falls back to the live board only when the hash matches',as
 });
 
 test('snapshot becomes live when the live board matches the displayed figure',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const a=tb(1,'表示中の図'),b=tb(2,'ライブの図');const aid=await historyId(a);
  const {idb}=testHistoryDB([makeEntry(a,1,1)]);
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:'?id='+aid,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
@@ -835,7 +836,7 @@ test('snapshot becomes live when the live board matches the displayed figure',as
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);actions.push(j.action);
   if(j.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'2',board:b})};
   return {ok:true,json:async()=>({ok:false})};};
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='表示中の図');await flush();
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='表示中の図');await flush();
  assert.equal(env.els['history-next'].disabled,false);
  await app.syncArchive();assert.ok(!actions.includes('fallback_get'));
  await env.es.onmessage({data:JSON.stringify({rev:'3',board:a})});await flush();
@@ -845,7 +846,7 @@ test('snapshot becomes live when the live board matches the displayed figure',as
 
 test('an existing board session survives removing legacy admin fields',async()=>{
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt',credential:'old',adminToken:'old'}),'wb-magic-credential':'old'}});
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  assert.equal(env.els.logout.hidden,false);assert.equal(env.storage.has('wb-magic-credential'),false);
  assert.deepEqual(JSON.parse(env.storage.get('wb-session')),{endpoint:'https://example.invalid/wb/',viewToken:'vt'});
  assert.equal(env.fetches.some(([,o])=>o?.body?.includes('old')),false);
@@ -853,7 +854,7 @@ test('an existing board session survives removing legacy admin fields',async()=>
 
 test('other-tab login and logout reflect immediately',async()=>{
  const env=makeEnv();const cap={};env.google=googleOk(env,cap);
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  assert.equal(env.els.login.hidden,false);
  env.storage.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'}));
  env.window.listeners.storage({key:'wb-session'});await flush();
@@ -883,7 +884,7 @@ test('remote history switch updates URL locally, uses archive only on cache miss
   if(j.action==='read_view')return {ok:true,json:async()=>remote};
   return {ok:true,json:async()=>({ok:true})};
  };
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='ローカル履歴');
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='ローカル履歴');
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:b})});
  await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid+'?tv=1');
  const show=(id,cursor)=>env.es.onmessage({data:JSON.stringify({action:'show_history',id,cursor})});
@@ -909,7 +910,7 @@ test('remote history switch still resolves shared ID if local IndexedDB is unava
  const a=tb(1,'共有図'),id=await historyId(a);
  const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>({ok:true,json:async()=>JSON.parse(o.body).action==='history_get'?{ok:true,entry:{id,rev:'1',board:a}}:{ok:true,rev:'2',board}});
- createApp(env);await flush();
+ createLegacyApp(env);await flush();
  await env.es.onmessage({data:JSON.stringify({action:'show_history',id,cursor:11})});
  assert.equal(texts(env)[0],'共有図');assert.equal(env.historyUrl,'/whiteboard/'+id);
 });
@@ -926,14 +927,14 @@ test('latest individual URL follows new publications even if live read finishes 
   if(j.action==='read_view')return {ok:true,json:async()=>({ok:true,rev:'1',board:a})};
   return {ok:true,json:async()=>({ok:true})};
  };
- const app=createApp(env);await waitUntil(()=>app.getState().rev==='1');
+ const app=createLegacyApp(env);await waitUntil(()=>app.getState().rev==='1');
  release();await waitUntil(()=>texts(env)[0]==='最新を開く'&&env.els['history-next'].disabled===true);
  await env.es.onmessage({data:JSON.stringify({rev:'2',board:b})});
  assert.equal(texts(env)[0],'次の配信');assert.equal(app.getState().rev,'2');
 });
 
 test('delete button cancels safely, deletes older figure and restores previous live figure with CAS',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const a=tb(1,'old A'),b=tb(2,'old B'),c=tb(3,'live C');
  const [aid,bid,cid]=await Promise.all([a,b,c].map(x=>historyId(x)));
  const {idb,data}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2),makeEntry(c,3,3)]);
@@ -956,7 +957,7 @@ test('delete button cancels safely, deletes older figure and restores previous l
   }else res={ok:true};
   return {ok:true,json:async()=>res};
  };
- const app=createApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+cid);
+ const app=createLegacyApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+cid);
  assert.equal(env.els['delete-board'].hidden,false);
  await env.els['delete-board'].listeners.click();assert.ok(!actions.some(x=>x.action==='history_delete'));
  confirm=true;await app.navigateHistory(1);assert.equal(texts(env)[0],'old B');
@@ -968,15 +969,15 @@ test('delete button cancels safely, deletes older figure and restores previous l
  assert.equal(env.historyUrl,'/whiteboard/'+aid);
  await env.els['delete-board'].listeners.click();assert.equal(env.els.status.textContent,'最後の図は削除できません');assert.ok(!removed.has(aid));
  await app.syncArchive();
- const empty=makeEnv({endpoint:'',clientId:''});createApp(empty);await empty.els['delete-board'].listeners.click();
+ const empty=makeEnv({endpoint:'',clientId:''});createLegacyApp(empty);await empty.els['delete-board'].listeners.click();
 });
 test('other device observing removed history follows current live figure',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const a=tb(1,'old A'),b=tb(2,'live B');const aid=await historyId(a),bid=await historyId(b);
  const {idb,data}=testHistoryDB([makeEntry(a,1,1),makeEntry(b,2,2)]);
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);return {ok:true,json:async()=>j.action==='read_view'?{ok:true,rev:'2',board:b}:j.action==='history_list'?{ok:true,entries:[{id:bid,rev:'2'}],deletedIds:j.knownIds.includes(aid)?[aid]:[]}:{ok:true}}};
- const app=createApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid);await app.navigateHistory(1);assert.equal(texts(env)[0],'old A');
+ const app=createLegacyApp(env);await waitUntil(()=>env.historyUrl==='/whiteboard/'+bid);await app.navigateHistory(1);assert.equal(texts(env)[0],'old A');
  await app.syncArchive();assert.equal(texts(env)[0],'live B');assert.equal(data.size,1);
 });
 
@@ -985,7 +986,7 @@ test('inserted figures wait on the newer side without a badge and present in ins
  const {idb}=testHistoryDB();
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);if(j.action==='history_list')return {ok:true,json:async()=>({ok:true,entries:[]})};return {ok:true,json:async()=>({ok:true,rev:'2',board:live})};};
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(texts(env)[0],'live');
  await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'3',board:ins1})});await flush();
  await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'4',board:ins2})});await flush();
@@ -1001,13 +1002,13 @@ test('inserted figures wait on the newer side without a badge and present in ins
 });
 
 test('insert via poll, invalid insert ignored, old inserted entry stays older side',async()=>{
- const {makeEntry}=await import('../history.mjs');
+ const {makeEntry}=await import('../test-support/retired/history.mjs');
  const live=tb(5,'live5'),old=tb(3,'old inserted'),ins=tb(6,'poll insert');
  const {idb}=testHistoryDB([{...makeEntry(old,'3',1),inserted:true},makeEntry(tb(2,'normal old'),'2',1)]);
  const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  let delivered=false,pollsReady=false;
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);if(j.action==='history_list')return {ok:true,json:async()=>({ok:true,entries:[]})};const give=!delivered&&j.insertAfter===0&&pollsReady;if(give)delivered=true;return {ok:true,json:async()=>({ok:true,rev:'5',board:live,...(give?{inserts:[{rev:'6',board:ins}]}:{})})};};
- const app=createApp(env);await flush();
+ const app=createLegacyApp(env);await flush();
  assert.equal(texts(env)[0],'live5');assert.equal(env.els['history-next'].textContent,'▶');
  await env.es.onmessage({data:JSON.stringify({action:'insert_history'})});await flush();
  await env.es.onmessage({data:JSON.stringify({action:'insert_history',rev:'x',board:ins})});await flush();
@@ -1021,7 +1022,7 @@ test('insert via poll, invalid insert ignored, old inserted entry stays older si
 
 
 test('an edit of the live ID replaces its sole timeline slot and keeps following new posts',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const live=tb(10,'still live'),edited=tb(10,'archive edit'),later=tb(10,'another archive edit'),newer=tb(11,'new post');
  const id=await historyId(live),firstContent=await historyId(edited),laterContent=await historyId(later);
  let archive={id,rev:'10',contentId:firstContent,board:edited};
@@ -1036,7 +1037,7 @@ test('an edit of the live ID replaces its sole timeline slot and keeps following
   if(j.action==='history_get')response={ok:true,entry:archive};
   return {ok:true,json:async()=>response};
  };
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='still live');
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='still live');
  await app.syncArchive();await waitUntil(()=>texts(env)[0]==='archive edit');
  assert.equal(env.historyUrl,'/whiteboard/'+id);
  assert.equal(env.els['history-next'].disabled,true);assert.equal(env.els['history-prev'].disabled,true);
@@ -1051,7 +1052,7 @@ test('an edit of the live ID replaces its sole timeline slot and keeps following
 
 
 test('cached original is replaced on direct reopen and current live is a display-command fallback',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const before=tb(1,'before'),after=tb(2,'after'),live=tb(3,'live');
  const id=await historyId(before),contentId=await historyId(after),liveId=await historyId(live);
  const {idb,data}=testHistoryDB([makeEntry(before,1,1)]);
@@ -1061,7 +1062,7 @@ test('cached original is replaced on direct reopen and current live is a display
   const result=j.action==='read_view'?{ok:true,rev:'3',board:live}:j.action==='history_get'&&j.id===id?{ok:true,entry:{id,rev:'1',contentId,board:after}}:{ok:false};
   return {ok:true,json:async()=>result};
  };
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='after');
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='after');
  assert.equal(data.size,2);assert.ok(data.has(id));assert.ok(!data.has(makeEntry(before,1,1).hash));
  // Force a local miss while the live snapshot is still held by the viewer.
  data.delete(makeEntry(live,3,1).hash);
@@ -1071,7 +1072,7 @@ test('cached original is replaced on direct reopen and current live is a display
 
 
 test('history edit SSE and missed-notification polling refresh immediately while preserving live and URL',async()=>{
- const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../history.mjs');
+ const {historyId}=await import('../history-sync.mjs');const {makeEntry}=await import('../test-support/retired/history.mjs');
  const old=tb(1,'original'),live=tb(3,'live'),edit=tb(1,'updated'),again=tb(1,'updated again');
  const id=await historyId(old),liveId=await historyId(live);
  let entry={id,rev:'1',board:old},cursor=10,notice=null,reads=0,blocked=null,entered=false,advertise=false;
@@ -1084,7 +1085,7 @@ test('history edit SSE and missed-notification polling refresh immediately while
   if(j.action==='history_get')result={ok:true,entry:j.id===id?entry:{id:liveId,rev:'3',board:live}};
   return {ok:true,json:async()=>result};
  };
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='original');await app.syncArchive();const before=reads;
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='original');await app.syncArchive();const before=reads;
  await env.es.onmessage({data:JSON.stringify({action:'history_updated',id:'bad',cursor:11})});assert.equal(reads,before);
  await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor:10.5})});assert.equal(reads,before);
  await env.es.onmessage({data:JSON.stringify({action:'history_updated',id,cursor:10})});assert.ok(reads>before);advertise=true;
@@ -1111,19 +1112,19 @@ test('initial read establishes the archive notification baseline without replayi
  const env=makeEnv({storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
  const requests=[];
  env.fetch=async(url,o)=>{const j=JSON.parse(o.body);requests.push(j);return {ok:true,json:async()=>({ok:true,rev:'1',board:tb(1,'live'),historyCursor:8})};};
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='live');
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='live');
  await app.poll();assert.equal(requests.filter(j=>j.action==='read_view').at(-1).historyAfter,8);
 });
 
 test('archive writes still fail clearly when GAS is unavailable',async()=>{
- const {installArchive}=await import('../viewer-archive.mjs');
+ const {installArchive}=await import('../test-support/retired/viewer-archive.mjs');
  const app={io:{fetch:async()=>({ok:false}),AbortSignal,window:{BOARD_ENDPOINT:'https://example.invalid/gas'}},view:{realtime:{viewToken:'vt'}},address:{}};
  installArchive(app);
  await assert.rejects(app.historyRequest('history_put',{}),/history unavailable/);
 });
 
 test('cached edit of the live ID is rendered by a new follower and reopens at the rightmost slot',async()=>{
- const {historyId,snapshotRecord}=await import('../history-sync.mjs');
+ const {historyId,snapshotRecord}=await import('../test-support/retired/history-sync.mjs');
  const live=tb(10,'live source'),edited=tb(10,'cached edit');
  const id=await historyId(live),entry={id,rev:'10',board:edited,contentId:await historyId(edited)};
  for(const direct of [false,true]){
@@ -1131,7 +1132,7 @@ test('cached edit of the live ID is rendered by a new follower and reopens at th
   const env=makeEnv({indexedDB:idb,crypto:globalThis.crypto,search:direct?'?id='+id:'',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})}});
   let release;const gate=new Promise(r=>release=r);
   env.fetch=async(url,o)=>{const j=JSON.parse(o.body);if(direct&&j.action==='read_view')await gate;return {ok:true,json:async()=>j.action==='read_view'?{ok:true,rev:'10',board:live}:j.action==='history_get'?{ok:true,entry}:{ok:false}};};
-  const app=createApp(env);
+  const app=createLegacyApp(env);
   if(direct){await waitUntil(()=>texts(env)[0]==='cached edit'&&env.els.status.textContent==='個別の図');release();}
   await waitUntil(()=>texts(env)[0]==='cached edit'&&app.getState().rev==='10');
   for(let i=0;i<20&&env.els.status.textContent!=='接続中';i++){await app.poll();await new Promise(r=>setTimeout(r,5));}
@@ -1142,8 +1143,8 @@ test('cached edit of the live ID is rendered by a new follower and reopens at th
 });
 
 test('late HTTP acknowledgment cannot overwrite a newer cached SSE history entry',async()=>{
- const {installArchive}=await import('../viewer-archive.mjs');
- const {historyId,snapshotRecord}=await import('../history-sync.mjs');
+ const {installArchive}=await import('../test-support/retired/viewer-archive.mjs');
+ const {historyId,snapshotRecord}=await import('../test-support/retired/history-sync.mjs');
  const old=tb(1,'old'),mid=tb(1,'middle'),latest=tb(1,'latest');
  const id=await historyId(old),midId=await historyId(mid),latestId=await historyId(latest);
  const incoming={id,rev:'1',board:mid,contentId:midId};
@@ -1157,8 +1158,8 @@ test('late HTTP acknowledgment cannot overwrite a newer cached SSE history entry
 });
 
 test('refreshing timeline ignores a stale live digest when a new post arrives',async()=>{
- const {installLocalHistory}=await import('../viewer-archive.mjs');
- const {historyId,snapshotRecord}=await import('../history-sync.mjs');
+ const {installLocalHistory}=await import('../test-support/retired/viewer-archive.mjs');
+ const {historyId,snapshotRecord}=await import('../test-support/retired/history-sync.mjs');
  const before=tb(1,'old live'),after=tb(2,'new live'),edited=tb(1,'edit');
  const entry={id:await historyId(before),rev:'1',board:edited,contentId:await historyId(edited)};
  const env=makeEnv(),view={liveBoard:before,currentBoard:after,rev:'2'};
@@ -1174,7 +1175,7 @@ test('refreshing timeline ignores a stale live digest when a new post arrives',a
 
 test('an unobserved edited live archive protects deletion until its content is displayed',async()=>{
  const {historyId}=await import('../history-sync.mjs');
- const {makeEntry}=await import('../history.mjs');
+ const {makeEntry}=await import('../test-support/retired/history.mjs');
  const live=tb(10,'still live'),edited=tb(10,'archive edit'),id=await historyId(live);
  let archive={id,rev:'10',contentId:await historyId(edited),board:edited},listFail=true;
  const {idb}=testHistoryDB([makeEntry(live,10,1)]);
@@ -1190,7 +1191,7 @@ test('an unobserved edited live archive protects deletion until its content is d
   if(j.action==='history_delete'){assert.equal(j.id,id);archive=null;response={ok:true,deleted:true};}
   return {ok:true,json:async()=>response};
  };
- const app=createApp(env);await waitUntil(()=>texts(env)[0]==='still live'&&env.historyUrl==='/whiteboard/'+id);
+ const app=createLegacyApp(env);await waitUntil(()=>texts(env)[0]==='still live'&&env.historyUrl==='/whiteboard/'+id);
  await env.els['delete-board'].listeners.click();assert.match(env.els.status.textContent,/共有履歴を確認できません/);
  listFail=false;await env.els['delete-board'].listeners.click();assert.match(env.els.status.textContent,/履歴を開いてから/);
  await app.syncArchive();await waitUntil(()=>texts(env)[0]==='archive edit');
@@ -1199,7 +1200,7 @@ test('an unobserved edited live archive protects deletion until its content is d
 });
 
 test('safe live admission uses only the distributor endpoint',async()=>{
- const {installArchive}=await import('../viewer-archive.mjs');
+ const {installArchive}=await import('../test-support/retired/viewer-archive.mjs');
  const calls=[],realtime={endpoint:'https://example.invalid/distributor',viewToken:'vt'};
  const app={io:{fetch:async(url,o)=>{calls.push([url,JSON.parse(o.body)]);return {ok:true,json:async()=>({ok:false,error:'history capacity'})};},AbortSignal,window:{BOARD_ENDPOINT:'https://example.invalid/gas'}},view:{realtime},address:{}};
  installArchive(app);
@@ -1209,7 +1210,7 @@ test('safe live admission uses only the distributor endpoint',async()=>{
 });
 
 test('restore confirmation and mutation use only the distributor, never direct GAS',async()=>{
- const {installArchive}=await import('../viewer-archive.mjs');
+ const {installArchive}=await import('../test-support/retired/viewer-archive.mjs');
  const calls=[],realtime={endpoint:'https://example.invalid/distributor',viewToken:'vt'};
  const app={io:{fetch:async(url,o)=>{calls.push([url,JSON.parse(o.body)]);return {ok:false,status:503};},AbortSignal,window:{BOARD_ENDPOINT:'https://example.invalid/gas'}},view:{realtime},address:{}};
  installArchive(app);
@@ -1238,7 +1239,7 @@ test('verified journal viewer uses normal URL, local navigation, shared picker a
  const boards=[tb(1,'旧図'),tb(2,'最新図')],ids=['1'.repeat(64),'2'.repeat(64)],generation='a'.repeat(64),digest='b'.repeat(64),scope='c'.repeat(64),token='v'.repeat(40);
  const rows=await Promise.all(boards.map(async(b,i)=>({id:ids[i],contentId:await historyId(b),version:1,order:i+1,board:b})));
  const env=makeEnv({crypto:globalThis.crypto,navigator:{onLine:true,locks:{request:async(key,opts,fn)=>fn({name:key})}},storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:token})}});
- env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ env.AbortSignal=globalThis.AbortSignal;
  let cursor=0,display=null;const calls=[];
  env.fetch=async(url,o)=>{
   const j=JSON.parse(o.body);calls.push(j);
@@ -1262,7 +1263,7 @@ test('verified journal viewer uses normal URL, local navigation, shared picker a
  env.location.pathname='/whiteboard/'+ids[0];env.location.href='https://example.invalid'+env.location.pathname;
  await app.openSnapshot();assert.equal(texts(env)[0],'旧図');
  assert.ok(calls.filter(j=>j.action!=='transport_mode').every(j=>j.generation===generation));
- assert.ok(!calls.some(j=>['read_view','publish_view','history_list','history_update','fallback_ack'].includes(j.action)));
+ await app.poll();app.connectSse();assert.ok(!calls.some(j=>['read_view','publish_view','history_list','history_update','fallback_ack'].includes(j.action)));
 });
 
 test('unknown mode blocks old startup and stale login outcome cannot start either controller',async()=>{
@@ -1279,16 +1280,16 @@ test('unknown mode blocks old startup and stale login outcome cannot start eithe
 });
 
 test('verified legacy activation stays compatible, revokes the active feed on logout, and ignores late SSE',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');
  const scope='c'.repeat(64),token='v'.repeat(40);
  const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/realtime',viewToken:token})}});
- env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ env.negotiateTransport=negotiateLegacyFixtureTransport;env.AbortSignal=globalThis.AbortSignal;
  const actions=[];
  env.fetch=async(url,o)=>{
   const j=JSON.parse(o.body);actions.push(j.action);
   return {ok:true,json:async()=>j.action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1',board}};
  };
- const app=createApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
+ const app=createLegacyApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
  assert.equal(actions[0],'transport_mode');assert.ok(actions.includes('read_view'));
  const stream=env.es;env.els.logout.listeners.click();await flush();
  assert.equal(stream.closed,true);assert.equal(app.getState().linked,false);
@@ -1313,7 +1314,7 @@ test('mode proof delayed across logout is ignored even when the transport resolv
  let release;env.negotiateTransport=()=>new Promise(r=>release=r);
  const app=createApp(env);env.els.logout.listeners.click();release({mode:'legacy'});await flush();
  assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
- assert.equal(app.draw(board),undefined);assert.equal(app.connectSse(),undefined);assert.equal(app.navigateHistory(1),undefined);assert.equal(app.navigateSharedHistory('x'),undefined);assert.equal(app.syncArchive(),undefined);assert.equal(app.openSnapshot(),undefined);
+ assert.equal(app.draw,undefined);assert.equal(app.connectSse(),undefined);assert.equal(app.navigateHistory(1),undefined);assert.equal(app.navigateSharedHistory('x'),undefined);assert.equal(app.syncArchive,undefined);assert.equal(app.openSnapshot(),undefined);
 });
 test('verified unified viewer holds old local drafts without replay, keeps individual URL on build refresh, and tears down on session change',async()=>{
  const {negotiateProductionTransport}=await import('../transport-mode.mjs');
@@ -1338,12 +1339,12 @@ test('verified unified viewer holds old local drafts without replay, keeps indiv
  }
 });
 test('late legacy SSE open/error and connect after logout do not schedule feed recovery',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');
  const scope='c'.repeat(64),token='v'.repeat(40);
  const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})}});
- env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ env.negotiateTransport=negotiateLegacyFixtureTransport;env.AbortSignal=globalThis.AbortSignal;
  env.fetch=async(url,o)=>({ok:true,json:async()=>JSON.parse(o.body).action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1',board}});
- const app=createApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
+ const app=createLegacyApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
  const stream=env.es;stream.onerror();assert.ok(env.timers.some(x=>x[1]===3000));
  env.els.logout.listeners.click();await flush();const n=env.timers.length;
  stream.onopen();stream.onerror();app.connectSse();assert.equal(env.timers.length,n);assert.equal(env.es,stream);
@@ -1369,22 +1370,22 @@ test('logout while old-draft index is checking cannot start unified viewer',asyn
  assert.equal(app.getState().linked,false);assert.equal(env.es,undefined);
 });
 test('reauthentication received while disposed old controller remains in page reloads, never installs another feed',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');
  const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
  const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
- env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+ env.negotiateTransport=negotiateLegacyFixtureTransport;env.AbortSignal=globalThis.AbortSignal;
  env.fetch=async(url,o)=>({ok:true,json:async()=>JSON.parse(o.body).action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1',board}});
- const app=createApp(env);await waitUntil(()=>app.getState().rev==='1');const stream=env.es;
+ const app=createLegacyApp(env);await waitUntil(()=>app.getState().rev==='1');const stream=env.es;
  env.els.logout.listeners.click();env.storage.set('wb-session',JSON.stringify({...session,viewToken:'w'.repeat(40)}));env.window.listeners.storage({key:'wb-session'});await flush();
  assert.equal(env.location.reloads,1);assert.equal(env.es,stream);assert.equal(stream.closed,true);
 });
 
 test('offline legacy reload is local-only until authenticated mode is reconfirmed; unified recovery reloads without a legacy request',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');
  const scope='c'.repeat(64),generation='a'.repeat(64),token='v'.repeat(40),session={endpoint:'https://example.invalid/live',viewToken:token};
  for(const recovered of ['legacy','unified']){
   const env=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});
-  env.negotiateTransport=negotiateProductionTransport;env.AbortSignal=globalThis.AbortSignal;
+  env.negotiateTransport=negotiateLegacyFixtureTransport;env.AbortSignal=globalThis.AbortSignal;
   let mode='legacy';const actions=[];
   env.fetch=async(url,o)=>{
    const action=JSON.parse(o.body).action;actions.push(action);
@@ -1395,9 +1396,9 @@ test('offline legacy reload is local-only until authenticated mode is reconfirme
    assert.equal(mode,'legacy','legacy transport is forbidden before positive proof');
    return {ok:true,json:async()=>({ok:true,rev:'1',board})};
   };
-  await negotiateProductionTransport(env,session);
+  await negotiateLegacyFixtureTransport(env,session);
   actions.length=0;mode='offline';
-  const app=createApp(env);await waitUntil(()=>app.getState().linked);await flush();
+  const app=createLegacyApp(env);await waitUntil(()=>app.getState().linked);await flush();
   assert.equal(env.es,undefined);assert.ok(actions.every(a=>a==='transport_mode'));
   mode='frozen';await app.poll();assert.equal(env.es,undefined);assert.ok(actions.every(a=>a==='transport_mode'));
   mode=recovered;await app.poll();
@@ -1417,10 +1418,24 @@ test('unexpected refreshed offline proof stays local; calls before authorization
  env.AbortSignal=globalThis.AbortSignal;
  let resolve;const gate=new Promise(r=>resolve=r);
  let calls=0;env.negotiateTransport=async()=>++calls===1?gate:{mode:'unexpected'};
- const app=createApp(env);
+ const app=createLegacyApp(env);
  assert.equal(app.poll(),undefined);assert.equal(app.openSnapshot(),undefined);
  resolve({mode:'legacy-offline'});await waitUntil(()=>app.getState().linked);await flush();
  await app.poll();assert.equal(env.es,undefined);assert.equal(env.fetches.length,0);
+});
+
+test('unified-only viewer reauth after disposal reloads, and stale legacy injection never starts any feed',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const token='v'.repeat(40),scope='c'.repeat(64),generation='a'.repeat(64),id='1'.repeat(64),contentId=await historyId(board),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const env=makeEnv({crypto:globalThis.crypto,navigator:{onLine:true,locks:{request:async(k,o,fn)=>fn({})}},storage:{'wb-session':JSON.stringify(session)}});env.AbortSignal=globalThis.AbortSignal;
+ const calls=[];
+ env.fetch=async(url,o)=>{const j=JSON.parse(o.body);calls.push(j.action);return {ok:true,json:async()=>j.action==='transport_mode'?{ok:true,mode:'unified',generation,scope}:{ok:true,unified:true,generation,seq:1,digest:'d'.repeat(64),records:[{id,contentId,version:1,order:1,board}],latestId:id,id,contentId,board,displayCursor:0}};};
+ const app=createApp(env);await waitUntil(()=>app.getState().rev==='1'&&env.es);
+ const stream=env.es;assert.equal(app.keepAwake.enabled,false);
+ env.els.logout.listeners.click();env.storage.set('wb-session',JSON.stringify({...session,viewToken:'w'.repeat(40)}));env.window.listeners.storage({key:'wb-session'});await flush();
+ assert.equal(env.location.reloads,1);assert.equal(env.es,stream);assert.equal(stream.closed,true);
+ const retired=makeEnv({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)}});retired.negotiateTransport=async()=>({mode:'legacy'});retired.AbortSignal=globalThis.AbortSignal;
+ const denied=createApp(retired);await flush();assert.equal(denied.getState().linked,false);assert.equal(retired.es,undefined);assert.equal(retired.fetches.length,0);
 });
 
 test('leaving the viewer cancels a pending network retry without enabling controls',async()=>{

@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {historyId,historyBoardJson,syncHistoryRound,findLocalHistory,snapshotRecord,checkedSnapshot,boardRoute,individualBoardUrl,isHistoryId} from '../history-sync.mjs';
-import {makeEntry,pruneEntries} from '../history.mjs';
+import {historyId,historyBoardJson,syncHistoryRound,findLocalHistory,snapshotRecord,checkedSnapshot,boardRoute,individualBoardUrl,isHistoryId} from '../test-support/retired/history-sync.mjs';
+import {makeEntry,pruneEntries} from '../test-support/retired/history.mjs';
 const board=(label,orientation)=>({schema:1,demo:true,...(orientation?{orientation}:{}),objects:[{type:'text',id:'t',x:1,y:2,w:3,h:4,text:label}]});
 const entry=(label,rev)=>makeEntry(board(label),rev,100);
 function local(items){let entries=items;return {list:async()=>entries,remove:async hash=>{entries=entries.filter(e=>e.hash!==hash);},merge:async e=>{entries=pruneEntries([...entries.filter(x=>x.hash!==e.hash),e]);}};}

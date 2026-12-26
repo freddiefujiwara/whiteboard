@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hashBoard,titleOf,makeEntry,pruneEntries,createHistoryStore,HISTORY_LIMIT} from '../history.mjs';
+import {hashBoard,titleOf,makeEntry,pruneEntries,createHistoryStore,HISTORY_LIMIT} from '../test-support/retired/history.mjs';
 
 const board=t=>({schema:1,demo:true,objects:[{id:'t',type:'text',x:0,y:0,w:100,h:20,color:'#111111',text:t}]});
 

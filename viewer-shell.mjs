@@ -1,3 +1,4 @@
+import {historyId} from './history-sync.mjs';
 import {createScreenSession,isLoggedIn,isBuildVersion,fetchNewestBuild} from './session.mjs';
 import {createGoogleLogin} from './screen-login.mjs';
 import {startKeepAwake,initialKeepAwake} from './tv.mjs';
@@ -77,4 +78,29 @@ export function installVersionCheck(app){
   const versionTimer=io.setInterval(checkVersion,VERSION_INTERVAL_MS);
   io.window.addEventListener('pagehide',event=>{if(!event.persisted)io.clearInterval(versionTimer);});
  }
+}
+
+// Retired timing links may contain a former reporting credential. Strip it
+// locally without retaining it or making any request. Other fragment fields
+// (such as a login link) are preserved for their normal handler.
+export function stripLegacyMeasure(app){
+ const {location,history}=app.io;
+ const fragment=new URLSearchParams(location.hash.slice(1));
+ if(!fragment.has('measure'))return;
+ fragment.delete('measure');
+ const rest=fragment.toString();
+ try{history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));}catch{}
+}
+
+export function installBannerActions(app){
+ const {env,ui,view}=app;
+ ui.logout.addEventListener('click',()=>app.session.logout());
+ ui.pptxSave.addEventListener('click',async()=>{
+  const board=view.currentBoard;
+  if(!board){app.setStatus('図がありません');return;}
+  // Use the displayed board's URL ID, never the address bar's query or fragment.
+  const id=view.currentArchiveId??await historyId(board,env.crypto).catch(()=>null);
+  try{await env.saveBoardAsPptx(board,env.PptxGenJS,id?`${id}.pptx`:undefined);app.setStatus('保存しました');}
+  catch{app.setStatus('保存失敗');}
+ });
 }

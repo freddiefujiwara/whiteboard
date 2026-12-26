@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {installTextEdit} from '../viewer-text-edit.mjs';
+import {installTextEdit} from '../test-support/retired/viewer-text-edit.mjs';
 import {historyId} from '../history-sync.mjs';
 
 const base={schema:1,demo:true,orientation:'portrait',objects:[
