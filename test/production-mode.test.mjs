@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {negotiateProductionTransport,productionJournal} from '../transport-mode.mjs';
+import {negotiateLegacyFixtureTransport,negotiateProductionTransport,productionJournal} from '../transport-mode.mjs';
 import {createUnifiedJournalClient} from '../unified-journal-client.mjs';
 import {webcrypto} from 'node:crypto';
 
@@ -17,46 +17,46 @@ function fixture(mode='legacy',version=null){
  return {env,map,calls,response:value=>response=value};
 }
 test('only explicit authenticated legacy contract permits old transport; malformed and unavailable responses fail closed',async()=>{
- const f=fixture(),gate=await negotiateProductionTransport(f.env,session);
+ const f=fixture(),gate=await negotiateLegacyFixtureTransport(f.env,session);
  assert.equal(gate.mode,'legacy');assert.deepEqual(f.calls,[{action:'transport_mode',token:session.viewToken},{action:'transport_mode',token:session.viewToken}]);
  for(const response of [{ok:false,error:'unknown action'},{ok:false,error:'forbidden'},{ok:true},{ok:true,mode:'legacy',scope},{ok:true,mode:'legacy',generation:'x',scope},{ok:true,mode:'frozen',generation:null,scope},{ok:true,mode:'unified',generation,scope:'broken'}]){
-  f.response(response);await assert.rejects(negotiateProductionTransport(f.env,session));
+  f.response(response);await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
  }
- f.env.fetch=async()=>{throw Error('network');};await assert.rejects(negotiateProductionTransport(f.env,session));
- await assert.rejects(negotiateProductionTransport(f.env,{...session,authority:'https://other.example.invalid'}));
+ f.env.fetch=async()=>{throw Error('network');};await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
+ await assert.rejects(negotiateLegacyFixtureTransport(f.env,{...session,authority:'https://other.example.invalid'}));
 });
 test('read-only capability retries transient lock contention but remains fail-closed',async()=>{
  const payload={ok:true,mode:'unified',generation,scope},busy={ok:false,error:'busy'};
  const f=fixture('unified',generation),calls=[];
  f.env.fetch=async url=>{calls.push(url);return new Response(JSON.stringify(calls.length===1?busy:payload));};
- assert.equal((await negotiateProductionTransport(f.env,session)).mode,'unified');
+ assert.equal((await negotiateLegacyFixtureTransport(f.env,session)).mode,'unified');
  assert.deepEqual(calls,[authority,authority,session.endpoint]);
  calls.length=0;
  f.env.fetch=async url=>{calls.push(url);return new Response(JSON.stringify(busy));};
- await assert.rejects(negotiateProductionTransport(f.env,session),/通信方式/);
+ await assert.rejects(negotiateLegacyFixtureTransport(f.env,session),/通信方式/);
  assert.deepEqual(calls,[authority,authority,authority]);
  calls.length=0;
  f.env.fetch=async url=>{calls.push(url);return new Response(JSON.stringify({ok:false,error:'forbidden'}));};
- await assert.rejects(negotiateProductionTransport(f.env,session));
+ await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
  assert.deepEqual(calls,[authority]);
  calls.length=0;
  const cancel=new AbortController();
  f.env.fetch=async url=>{calls.push(url);setTimeout(()=>cancel.abort(),20);return new Response(JSON.stringify(busy));};
- await assert.rejects(negotiateProductionTransport(f.env,session,cancel.signal),/通信を中止/);
+ await assert.rejects(negotiateLegacyFixtureTransport(f.env,session,cancel.signal),/通信を中止/);
  assert.deepEqual(calls,[authority]);
 });
 test('explicit unified proof binds authority and generation; downgrade or generation swap is never silent',async()=>{
- const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session);
+ const f=fixture('unified',generation),proof=await negotiateLegacyFixtureTransport(f.env,session);
  assert.equal(proof.generation,generation);assert.equal(proof.scope,scope);
  assert.throws(()=>productionJournal(f.env,session,{...proof}));
  const journal=productionJournal(f.env,session,proof);
  assert.match(journal.eventsUrl(),/g=a{64}/);
- f.response({ok:true,mode:'legacy',generation:null,scope});await assert.rejects(negotiateProductionTransport(f.env,session));
- f.response({ok:true,mode:'unified',generation:'b'.repeat(64),scope});await assert.rejects(negotiateProductionTransport(f.env,session));
+ f.response({ok:true,mode:'legacy',generation:null,scope});await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
+ f.response({ok:true,mode:'unified',generation:'b'.repeat(64),scope});await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
  assert.ok([...f.map.values()].every(value=>!value.includes(session.viewToken)));
 });
 test('production journal requires generation in all responses and requests while stage entry stays isolated',async()=>{
- const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session);
+ const f=fixture('unified',generation),proof=await negotiateLegacyFixtureTransport(f.env,session);
  const journal=productionJournal(f.env,session,proof);
  const row={id:'1'.repeat(64),contentId:'2'.repeat(64),order:1,version:1};
  f.response({ok:true,unified:true,generation,seq:1,digest,records:[row],latestId:row.id,id:row.id,contentId:row.contentId,board:{schema:1,demo:true,objects:[]},displayCursor:0});
@@ -77,39 +77,39 @@ test('both transports must agree; only proven unified GAS permits unavailable di
   if(url===session.endpoint)throw Error('offline');
   return new Response(JSON.stringify({ok:true,mode:'unified',generation,scope}));
  };
- assert.equal((await negotiateProductionTransport(f.env,session)).mode,'unified');
+ assert.equal((await negotiateLegacyFixtureTransport(f.env,session)).mode,'unified');
  const mismatch=fixture('legacy',null);
  mismatch.env.fetch=async url=>new Response(JSON.stringify(url===authority?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,mode:'frozen',generation:null,scope}));
- await assert.rejects(negotiateProductionTransport(mismatch.env,session));
+ await assert.rejects(negotiateLegacyFixtureTransport(mismatch.env,session));
  mismatch.env.fetch=async url=>{if(url===session.endpoint)throw Error('offline');return new Response(JSON.stringify({ok:true,mode:'legacy',generation:null,scope}));};
- await assert.rejects(negotiateProductionTransport(mismatch.env,session));
+ await assert.rejects(negotiateLegacyFixtureTransport(mismatch.env,session));
 });
 
 test('production mode rejects invalid locations, unpersisted proof and changed session binding',async()=>{
  const f=fixture('unified',generation);
- for(const next of [{},{...session,endpoint:authority},{...session,viewToken:''},{...session,endpoint:'http://example.invalid/api'},{...session,endpoint:'https://example.invalid/api?key=x'},{...session,endpoint:'https://name:pass@example.invalid/api'}])await assert.rejects(negotiateProductionTransport(f.env,next));
- const proof=await negotiateProductionTransport(f.env,session);
+ for(const next of [{},{...session,endpoint:authority},{...session,viewToken:''},{...session,endpoint:'http://example.invalid/api'},{...session,endpoint:'https://example.invalid/api?key=x'},{...session,endpoint:'https://name:pass@example.invalid/api'}])await assert.rejects(negotiateLegacyFixtureTransport(f.env,next));
+ const proof=await negotiateLegacyFixtureTransport(f.env,session);
  assert.throws(()=>productionJournal(f.env,{...session,viewToken:'new'},proof));
  f.map.clear();assert.throws(()=>productionJournal(f.env,session,proof));
  const broken=fixture('unified',generation);broken.env.localStorage.setItem=()=>{};
- await assert.rejects(negotiateProductionTransport(broken.env,session),/保存/);
+ await assert.rejects(negotiateLegacyFixtureTransport(broken.env,session),/保存/);
  broken.env.localStorage.getItem=()=>JSON.stringify({generation:'bad',scope});
- await assert.rejects(negotiateProductionTransport(broken.env,session),/保存/);
+ await assert.rejects(negotiateLegacyFixtureTransport(broken.env,session),/保存/);
 });
 
 test('only same-origin loopback is accepted for synthetic proof; unavailable locks allow read but never write',async()=>{
  const f=fixture('unified',generation),local={endpoint:'http://127.0.0.1:1234/live',viewToken:session.viewToken,authority:'http://127.0.0.1:1234/gas'};
  f.env.location={href:'http://127.0.0.1:1234/whiteboard/'};f.env.window.BOARD_ENDPOINT=local.authority;
- const proof=await negotiateProductionTransport(f.env,local);assert.equal(proof.synthetic,true);
+ const proof=await negotiateLegacyFixtureTransport(f.env,local);assert.equal(proof.synthetic,true);
  delete f.env.window.navigator.locks;
  const journal=productionJournal(f.env,local,proof);
  f.response({ok:true,unified:true,generation,seq:0,digest,records:[],latestId:null,id:null,board:null,displayCursor:0});
  await journal.read();await assert.rejects(journal.retry(),/閲覧のみ/);
- await assert.rejects(negotiateProductionTransport(f.env,{...local,endpoint:'http://127.0.0.1:9999/live'}));
+ await assert.rejects(negotiateLegacyFixtureTransport(f.env,{...local,endpoint:'http://127.0.0.1:9999/live'}));
 });
 
 test('generation-mismatched event triggers verified read only, never a display command',async()=>{
- const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session),journal=productionJournal(f.env,session,proof);
+ const f=fixture('unified',generation),proof=await negotiateLegacyFixtureTransport(f.env,session),journal=productionJournal(f.env,session,proof);
  const row={id:'1'.repeat(64),contentId:'2'.repeat(64),order:1,version:1};
  f.response({ok:true,unified:true,generation,seq:1,digest,records:[row],latestId:row.id,id:row.id,contentId:row.contentId,board:{schema:1,demo:true,objects:[]},displayCursor:0});
  await journal.read();await journal.onEvent({action:'show_history',id:row.id,cursor:1,generation:'f'.repeat(64)});
@@ -120,11 +120,11 @@ test('generation-mismatched event triggers verified read only, never a display c
 test('malformed or refused mode response never falls back; 503 on distributor allowed only for proven unified GAS',async()=>{
  const f=fixture('unified',generation),payload={ok:true,mode:'unified',generation,scope};
  f.env.fetch=async url=>url===authority?new Response(JSON.stringify(payload)):new Response('',{status:503});
- assert.equal((await negotiateProductionTransport(f.env,session)).mode,'unified');
+ assert.equal((await negotiateLegacyFixtureTransport(f.env,session)).mode,'unified');
  f.env.fetch=async url=>url===authority?new Response(JSON.stringify(payload)):new Response(JSON.stringify({...payload,scope:'e'.repeat(64)}));
- await assert.rejects(negotiateProductionTransport(f.env,session));
- f.env.fetch=async()=>new Response('broken');await assert.rejects(negotiateProductionTransport(f.env,session));
- f.env.fetch=async()=>new Response(JSON.stringify(payload),{status:403});await assert.rejects(negotiateProductionTransport(f.env,session));
+ await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
+ f.env.fetch=async()=>new Response('broken');await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
+ f.env.fetch=async()=>new Response(JSON.stringify(payload),{status:403});await assert.rejects(negotiateLegacyFixtureTransport(f.env,session));
 });
 
 
@@ -133,7 +133,7 @@ test('journal post adapter handles verified history, capacity confirmation, read
  const {historyId}=await import('../history-sync.mjs');
  const b={schema:1,demo:true,objects:[]},contentId=await historyId(b),id=n=>n.toString(16).padStart(64,'0');
  const rows=Array.from({length:20},(_,i)=>({id:id(i+1),contentId,version:1,order:i+1,board:b}));
- const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session);
+ const f=fixture('unified',generation),proof=await negotiateLegacyFixtureTransport(f.env,session);
  const snap={ok:true,unified:true,generation,seq:1,digest,records:rows,latestId:id(20),id:id(20),contentId,board:b,displayCursor:0};
  let invalidHistory=false,historyMissing=false;const calls=[];
  f.env.fetch=async(url,o)=>{const j=JSON.parse(o.body);calls.push(j);
@@ -160,7 +160,7 @@ test('journal post retains conflicts and a commit whose confirmed projection can
  const b={schema:1,demo:true,objects:[]};
  const stable=x=>Array.isArray(x)?x.map(stable):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
  const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
- const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session);
+ const f=fixture('unified',generation),proof=await negotiateLegacyFixtureTransport(f.env,session);
  let conflict=true,after=false,opCount=0;
  f.env.fetch=async(url,o)=>{const j=JSON.parse(o.body);let data;
   if(j.action==='journal_read_view')data={ok:true,unified:true,generation,seq:after?1:0,digest,records:[],latestId:null,id:null,board:null,displayCursor:0};
@@ -174,7 +174,7 @@ test('journal post retains conflicts and a commit whose confirmed projection can
  // A separate device's clean store can test an independent commit.
  const next=fixture('unified',generation);next.env.fetch=f.env.fetch;
  // Reacquire proof against the verified contract with a clean browser.
- const clean=fixture('unified',generation),cleanProof=await negotiateProductionTransport(clean.env,session);clean.env.fetch=f.env.fetch;
+ const clean=fixture('unified',generation),cleanProof=await negotiateLegacyFixtureTransport(clean.env,session);clean.env.fetch=f.env.fetch;
  conflict=false;after=false;const q=createJournalPost(clean.env,session,cleanProof,()=>{});
  await assert.rejects(q.submit('publish',{board:b}),/配信済・確認中/);
  assert.equal(q.status().pending.status,'committed');assert.equal(opCount,2);
@@ -185,12 +185,12 @@ test('late JSON transport proof after body parsing is rejected on cancellation',
  const f=fixture('unified',generation),abort=new AbortController();let release,started;
  const entered=new Promise(r=>started=r),gate=new Promise(r=>release=r);
  f.env.fetch=async()=>({ok:true,json:async()=>{started();await gate;return {ok:true,mode:'unified',generation,scope};}});
- const work=negotiateProductionTransport(f.env,session,abort.signal);
+ const work=negotiateLegacyFixtureTransport(f.env,session,abort.signal);
  await entered;abort.abort();release();await assert.rejects(work,/中止/);assert.equal(f.map.size,0);
 });
 test('journal post with unresponsive distributor and GAS retains local operation without a speculative success',async()=>{
  const {createJournalPost}=await import('../journal-post.mjs');
- const f=fixture('unified',generation),proof=await negotiateProductionTransport(f.env,session),b={schema:1,demo:true,objects:[]};
+ const f=fixture('unified',generation),proof=await negotiateLegacyFixtureTransport(f.env,session),b={schema:1,demo:true,objects:[]};
  f.env.fetch=async(url,o)=>{
   const j=JSON.parse(o.body);
   if(j.action==='journal_read_view')return new Response(JSON.stringify({ok:true,unified:true,generation,seq:0,digest,records:[],latestId:null,id:null,board:null,displayCursor:0}));
@@ -210,7 +210,7 @@ test('startup retries transient network and gateway failures within the existing
   if(calls.length===4)return new Response(null,{status:504});
   return confirmed();
  };
- assert.equal((await negotiateProductionTransport(env,session,undefined,{retryTransient:true})).mode,'unified');
+ assert.equal((await negotiateProductionTransport(env,session,new AbortController().signal,{retryTransient:true})).mode,'unified');
  assert.deepEqual(calls,[authority,authority,authority,session.endpoint,session.endpoint]);
  calls.length=0;
  env.fetch=async url=>{calls.push(url);return calls.length===1?Response.json({ok:false,error:'busy'}):new Response(null,{status:503});};

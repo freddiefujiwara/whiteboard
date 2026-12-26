@@ -2,7 +2,7 @@ import {makeEntry} from './history.mjs';
 import {historyId,syncHistoryRound,findLocalHistory,checkedSnapshot,snapshotRecord,editedEntryId} from './history-sync.mjs';
 import {historyTimeline,sameBoard,showHistoryArrows,sharedHistoryChoices,STATUS} from './viewer-history.mjs';
 import {reconcileFallback,readHistory} from './post-transport.mjs';
-import {jsonPost} from './transport.mjs';
+import {jsonPost} from '../../transport.mjs';
 import {realtimeUrl,readView} from './viewer-live.mjs';
 
 // Boards this device has seen, kept in IndexedDB, and the arrows over them.

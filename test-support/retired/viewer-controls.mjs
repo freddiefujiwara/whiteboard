@@ -1,7 +1,7 @@
 import {historyId,syncHistoryRound,boardRoute,entryId,editedEntryId} from './history-sync.mjs';
 import {detachedFrom,STATUS,viewStatus,hasLocalGutters} from './viewer-history.mjs';
 import {request} from './post-transport.mjs';
-import {installSharedPicker} from './shared-picker.mjs';
+import {installSharedPicker} from '../../shared-picker.mjs';
 
 // Drawing a figure and keeping its ID, URL and edit link in step with it.
 export function installDisplay(app){
@@ -106,6 +106,14 @@ export function installNavigation(app){
   }
  };
  app.renderer.setNavigationLayout(layout=>{geometry=layout;app.refreshLocalLayout();});
+ // Characterization of the retired controller uses its own adapter;
+ // the shared picker and production journal never issue an unscoped RPC.
+ app.sharedShow=async id=>{
+  const session=view.realtime;
+  const result=await request(io.fetch,io.AbortSignal,session.endpoint,{action:'show_history',token:session.viewToken,id},7000);
+  if(result.id!==id||!Number.isSafeInteger(result.cursor))throw Error();
+  if(view.linked&&view.realtime===session)await app.applyDisplay({id,cursor:result.cursor});
+ };
  installSharedPicker(app);
  ui.prev.addEventListener('click',()=>app.navigateHistory(1));
  ui.next.addEventListener('click',()=>app.navigateHistory(-1));
@@ -155,17 +163,4 @@ export function installDelete(app){
   finally{view.deleting=false;ui.deleteButton.disabled=!view.currentId;app.refreshSharedPicker?.();}
  }
  ui.deleteButton.addEventListener('click',deleteCurrent);
-}
-
-export function installBannerActions(app){
- const {env,ui,view}=app;
- ui.logout.addEventListener('click',()=>app.session.logout());
- ui.pptxSave.addEventListener('click',async()=>{
-  const board=view.currentBoard;
-  if(!board){app.setStatus('図がありません');return;}
-  // Use the displayed board's URL ID, never the address bar's query or fragment.
-  const id=view.currentArchiveId??await historyId(board,env.crypto).catch(()=>null);
-  try{await env.saveBoardAsPptx(board,env.PptxGenJS,id?`${id}.pptx`:undefined);app.setStatus('保存しました');}
-  catch{app.setStatus('保存失敗');}
- });
 }

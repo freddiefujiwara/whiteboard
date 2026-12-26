@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {installArchive} from '../viewer-archive.mjs';
-import {historyId,snapshotRecord} from '../history-sync.mjs';
-import {pruneEntries} from '../history.mjs';
+import {installArchive} from '../test-support/retired/viewer-archive.mjs';
+import {historyId,snapshotRecord} from '../test-support/retired/history-sync.mjs';
+import {pruneEntries} from '../test-support/retired/history.mjs';
 const board=text=>({schema:1,demo:true,objects:[{type:'text',id:'t',x:1,y:2,w:3,h:4,text}]});
 async function record(text,rev){
  const b=board(text);return {id:await historyId(b),rev:String(rev),board:b};
@@ -47,7 +47,7 @@ test('authoritative list removes deleted or changed thumbnail even if following 
 });
 
 test('refresh does not temporarily empty a shared picker during live digest',async()=>{
- const {installLocalHistory}=await import('../viewer-archive.mjs');
+ const {installLocalHistory}=await import('../test-support/retired/viewer-archive.mjs');
  const a=await record('live',3),f=fixture([]);
  f.view.liveBoard=a.board;f.view.currentBoard=a.board;f.view.rev=a.rev;
  f.view.sharedChoices=[{id:a.id,contentId:a.id,board:a.board}];
@@ -66,7 +66,7 @@ test('refresh does not temporarily empty a shared picker during live digest',asy
 });
 
 test('delayed live digest does not publish a superseded picker render',async()=>{
- const {installLocalHistory}=await import('../viewer-archive.mjs');
+ const {installLocalHistory}=await import('../test-support/retired/viewer-archive.mjs');
  const a=await record('old',1),b=await record('new',2);
  for(const change of ['entries','board']){
   const f=fixture([]);

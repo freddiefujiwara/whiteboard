@@ -6,7 +6,7 @@ import {randomBytes,createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {historyId} from '../history-sync.mjs';
-import {validatePost} from '../post-transport.mjs';
+import {validatePost} from '../board-validation.mjs';
 export const text = (id, x, y, w, h, t, color = '#111111') =>
   ({id, type: 'text', x, y, w, h, color, text: t});
 export const board = (rev, title) => ({

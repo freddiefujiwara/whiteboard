@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {sharedHistoryChoices,hasLocalGutters} from '../viewer-history.mjs';
+import {sharedHistoryChoices,hasLocalGutters} from '../test-support/retired/viewer-history.mjs';
 
 test('shared choices skip local-only or unretained entries, include live once, and cap newest-first order',()=>{
  const a='a'.repeat(64),b='b'.repeat(64),c='c'.repeat(64),board={};
@@ -21,7 +21,7 @@ test('only actual 44px horizontal margin makes local gutter controls available',
  assert.equal(hasLocalGutters(1286,675,1200,675),false);
 });
 
-import {installNavigation} from '../viewer-controls.mjs';
+import {installNavigation} from '../test-support/retired/viewer-controls.mjs';
 const navDeferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 function makeSharedNav(){
  const doc={listeners:{},addEventListener(k,f){this.listeners[k]=f;}};
@@ -90,7 +90,7 @@ test('picker validates response and never applies old-session acknowledgement',a
  const previous=h.app.navigateSharedHistory(id);h.view.linked=false;fail.resolve();await previous;
  assert.equal(h.statuses.length,3);assert.equal(h.ui.sharedPicker.disabled,true);
 });
-import {installLiveFeed} from '../viewer-live.mjs';
+import {installLiveFeed} from '../test-support/retired/viewer-live.mjs';
 test('SSE-first shared display acknowledgement waits for the same pending cursor paint',async()=>{
  const id='f'.repeat(64), gate=navDeferred(),started=navDeferred(),draws=[];
  const view={displayCursor:null,liveBoard:null,currentArchiveId:null};

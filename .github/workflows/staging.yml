@@ -30,9 +30,6 @@ jobs:
     - run: npm run coverage
     - run: npx playwright install --with-deps chromium
     - run: npm run test:e2e
-    - name: Unified browser UI parity (synthetic journal read model)
-      timeout-minutes: 5
-      run: npm run test:unified-ui-e2e
     - name: Build staging variant
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}

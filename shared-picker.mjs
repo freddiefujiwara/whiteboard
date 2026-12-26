@@ -1,5 +1,5 @@
 import {renderPreview} from './board-preview.mjs';
-import {request,validatePost} from './post-transport.mjs';
+import {validatePost} from './board-validation.mjs';
 
 // One authenticated show_history per explicit choice. Local navigation and
 // opening/closing this popover never send a display command.
@@ -51,10 +51,7 @@ export function installSharedPicker(app){
   const session=view.realtime;
   close();view.sharing=true;app.refreshSharedPicker();
   try{
-   if(app.sharedShow){await app.sharedShow(id);return;}
-   const result=await request(io.fetch,io.AbortSignal,session.endpoint,{action:'show_history',token:session.viewToken,id},7000);
-   if(result.id!==id||!Number.isSafeInteger(result.cursor))throw Error();
-   if(view.linked&&view.realtime===session)await app.applyDisplay({id,cursor:result.cursor});
+   await app.sharedShow(id);
   }catch{if(view.linked&&view.realtime===session)app.setStatus('共有表示の切替を確認できません');}
   finally{view.sharing=false;app.refreshSharedPicker();}
  };

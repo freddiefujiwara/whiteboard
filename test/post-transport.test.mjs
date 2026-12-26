@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {validatePost,publish,request,RejectedPost,reconcileFallback} from '../post-transport.mjs';
+import {validatePost,publish,request,RejectedPost,reconcileFallback} from '../test-support/retired/post-transport.mjs';
 const board={schema:1,demo:true,objects:[{id:'title',type:'text',x:0,y:0,w:120,h:20,text:'test'}]};
 const valid=()=>JSON.stringify(board);
 const fake=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
@@ -36,7 +36,7 @@ test('fallback pending is promoted and acked, but failed primary stays pending',
  await reconcileFallback({...opts,historyRequest:async()=>({ok:false})});await reconcileFallback({...opts,historyRequest:async()=>({ok:true,pending:null})});
 });
 test('insert history uses realtime then GAS fallback, rejected does not fall back',async()=>{
- const {insertHistory}=await import('../post-transport.mjs');
+ const {insertHistory}=await import('../test-support/retired/post-transport.mjs');
  let calls=[];const ok=async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return fake({ok:true,inserted:true})};
  assert.equal((await insertHistory({...env,fetch:ok})).route,'realtime');assert.equal(calls[0][1].action,'insert_history');
  const fb=async(u)=>u===env.session.endpoint?Promise.reject(Error('network')):fake({ok:true,inserted:true});
@@ -46,7 +46,7 @@ test('insert history uses realtime then GAS fallback, rejected does not fall bac
 
 
 test('history update is realtime first, safe fallback with same id and digest, definitive rejection never falls back',async()=>{
- const {updateHistory}=await import('../post-transport.mjs');
+ const {updateHistory}=await import('../test-support/retired/post-transport.mjs');
  const id='a'.repeat(64),expectedContentId='b'.repeat(64);
  const calls=[];let fallback=0;
  const args={...env,id,expectedContentId,onFallback:()=>fallback++};
@@ -62,7 +62,7 @@ test('history update is realtime first, safe fallback with same id and digest, d
  assert.equal(fallback,1);
 });
 test('history reads fall back to GAS for unavailable realtime, preserving request',async()=>{
- const {readHistory}=await import('../post-transport.mjs');
+ const {readHistory}=await import('../test-support/retired/post-transport.mjs');
  const body={action:'history_get',id:'a'.repeat(64),token:'dummy'};
  const calls=[];
  assert.deepEqual(await readHistory({...env,body,fetch:async(u,o)=>{calls.push([u,JSON.parse(o.body)]);return u===env.session.endpoint?fake({},403):fake({ok:true,entry:{id:body.id}});}}),{ok:true,entry:{id:body.id}});
@@ -72,7 +72,7 @@ test('history reads fall back to GAS for unavailable realtime, preserving reques
 });
 
 test('realtime-only confirmation never treats the older GAS snapshot as queue completion',async()=>{
- const {readHistory}=await import('../post-transport.mjs');
+ const {readHistory}=await import('../test-support/retired/post-transport.mjs');
  const calls=[],session={endpoint:'https://realtime.invalid',viewToken:'vt'},body={action:'history_get',id:'a'.repeat(64),edit:true};
  const args={fetch:async url=>{calls.push(url);throw Error('offline');},AbortSignal,gateway:'https://gas.invalid',session,body,realtimeOnly:true};
  await assert.rejects(readHistory(args),/history unavailable/);
@@ -80,7 +80,7 @@ test('realtime-only confirmation never treats the older GAS snapshot as queue co
 });
 
 test('live admission is realtime-only even when caller forgets, with a longer preparation timeout',async()=>{
- const {readHistory}=await import('../post-transport.mjs');
+ const {readHistory}=await import('../test-support/retired/post-transport.mjs');
  const calls=[],session={endpoint:'https://realtime.invalid',viewToken:'vt'},body={action:'history_prepare_edit',id:'a'.repeat(64),expectedContentId:'a'.repeat(64)};
  const args={fetch:async(url,o)=>{calls.push([url,JSON.parse(o.body)]);return fake({},503);},AbortSignal:{timeout:ms=>{assert.equal(ms,30000);return undefined;}},gateway:'https://gas.invalid',session,body};
  await assert.rejects(readHistory(args),/history unavailable/);
@@ -88,7 +88,7 @@ test('live admission is realtime-only even when caller forgets, with a longer pr
 });
 
 test('restoration lock is transient but never falls back to GAS or marks a normal conflict',async()=>{
- const {RestorationBusy,updateHistory}=await import('../post-transport.mjs');
+ const {RestorationBusy,updateHistory}=await import('../test-support/retired/post-transport.mjs');
  let calls=0;const fetch=async()=>{calls++;return fake({ok:false,error:'history restoration in progress'},409);};
  await assert.rejects(updateHistory({...env,fetch,id:'a'.repeat(64),expectedContentId:'a'.repeat(64)}),RestorationBusy);
  assert.equal(calls,1);

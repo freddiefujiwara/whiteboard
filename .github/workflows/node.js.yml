@@ -23,9 +23,6 @@ jobs:
     - run: npm run coverage
     - run: npx playwright install --with-deps chromium
     - run: npm run test:e2e
-    - name: Unified browser UI parity (synthetic journal read model)
-      timeout-minutes: 5
-      run: npm run test:unified-ui-e2e
     - name: Build production
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT }}
@@ -33,23 +30,6 @@ jobs:
     - name: PC/mobile local draw timing (no telemetry)
       timeout-minutes: 2
       run: node scripts/browser.mjs
-    # The realtime endpoint issued by staging is production. Exercise the
-    # actual distributor only on loopback with a synthetic archive instead.
-    - name: Checkout pinned distributor for isolated CIT
-      uses: actions/checkout@v7
-      with:
-        repository: freddiefujiwara/dotfiles
-        ref: aa14ad40b233ee563fddbf4d1532555677e4e2ca
-        path: .cit-distributor
-        sparse-checkout: |
-          .bin/whiteboard-server.mjs
-          .bin/whiteboard-history-queue.mjs
-          .bin/whiteboard-transport-contract.mjs
-        sparse-checkout-cone-mode: false
-        persist-credentials: false
-    - name: Loopback CIT against actual pinned distributor (synthetic GAS only)
-      timeout-minutes: 3
-      run: npm run test:realtime-cit
     - name: Checkout pinned generation-gated distributor (loopback only)
       uses: actions/checkout@v7
       with:

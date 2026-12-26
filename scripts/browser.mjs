@@ -5,11 +5,18 @@ import {chromium} from 'playwright';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {historyId} from '../history-sync.mjs';
 const scene=JSON.parse(readFileSync('board.json','utf8'));
-let rev='1', total=0,unchanged=0,versionChecks=0,nextVersion='';
+let seq=1,total=0,unchanged=0,lastReadSeq=0,versionChecks=0,nextVersion='';
 const html=readFileSync('dist/index.html','utf8'), originalVersion=html.match(/name="whiteboard-build" content="([a-f0-9]{20})"/)[1];
 assert.ok(html.includes('app.js?v='+originalVersion)&&html.includes('config.js?v='+originalVersion));
-const token='v'.repeat(40),scope='c'.repeat(64),reports=[],clients=new Set();
+const token='v'.repeat(40),scope='c'.repeat(64),generation='a'.repeat(64),id='b'.repeat(64),reports=[],clients=new Set();
+let contentId=await historyId(scene);
+const digest=()=>createHash('sha256').update(JSON.stringify({generation,seq,id,contentId})).digest('hex');
+const metadata=()=>({id,contentId,version:seq,order:1});
+const snapshot=()=>({ok:true,unified:true,generation,seq,digest:digest(),records:[metadata()],latestId:id,id,contentId,board:scene,displayCursor:0,pendingCount:0});
+
 const srv=createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'),origin='http://127.0.0.1:'+srv.address().port;
  if(u.pathname==='/realtime/events'){
@@ -21,13 +28,13 @@ const srv=createServer((req,res)=>{
     const body=JSON.parse(raw);res.setHeader('content-type','application/json');
     let result={ok:true};
     if(body.action==='magic')result={ok:true,endpoint:origin+'/realtime',viewToken:token};
-    else if(body.action==='transport_mode')result={ok:true,mode:'legacy',generation:null,scope};
-    else if(body.action==='read_view'){
-      total++;const same=body.after===rev;if(same)unchanged++;
-      result=same?{ok:true,rev,unchanged:true}:{ok:true,rev,board:scene};
-    }else if(body.action==='history_list')result={ok:true,entries:[],deletedIds:[]};
-    else if(body.action==='fallback_get')result={ok:true,pending:null};
+    else if(body.token!==token)result={ok:false,error:'forbidden'};
+    else if(body.action==='transport_mode')result={ok:true,mode:'unified',generation,scope};
+    else if(body.action==='journal_read_view'&&body.generation===generation){
+      total++;if(lastReadSeq===seq)unchanged++;lastReadSeq=seq;result=snapshot();
+    }else if(body.action==='history_get'&&body.generation===generation&&body.id===id)result={ok:true,generation,seq,digest:digest(),entry:{...metadata(),board:scene}};
     else if(body.action==='render_timing'){reports.push(body);result={ok:false,error:'retired'};}
+    else result={ok:false,error:'unsupported action'};
     res.end(JSON.stringify(result));
    });return;
  }
@@ -53,38 +60,29 @@ try {
  await desk.clock.install();
  await Promise.all([desk.goto(base+'#measure='+('z'.repeat(40))+'&magic=synthetic'),phone.goto(base+'#magic=synthetic')]);
  for(const p of [desk,phone]){
-  await p.waitForFunction(()=>document.body.dataset.revision==='1');
+  await p.locator('#wb-text-caption').filter({hasText:scene.objects.find(x=>x.id==='caption').text}).waitFor();
   assert.equal(await p.locator('#timing').count(),0);
   assert.equal(await p.locator('header strong').getAttribute('aria-label'),'ホワイトボード');
  }
  assert.equal(new URL(desk.url()).hash,'');
- const readTiming=p=>p.evaluate(()=>({
-   received:Number(document.body.dataset.receivedAtMs),
-   rendered:Number(document.body.dataset.renderedAtMs),
-   fetchMs:Number(document.body.dataset.requestToReceiveMs),
-   drawMs:Number(document.body.dataset.receiveToDrawMs),
- }));
  assert.equal(reports.length,0,'initial loads send no timing data');
  const before=await desk.locator('#board').evaluate(c=>c.toDataURL());
  const samples=[];
  for(let i=2;i<=6;i++){
   await new Promise(r=>setTimeout(r,90+i*91));
-  const t=performance.now();scene.objects.find(x=>x.id==='caption').text='更新 '+i;rev=''+i;
-  await Promise.all([desk,phone].map(p=>p.waitForFunction(expected=>document.body.dataset.revision===expected,rev)));
-  for(const p of [desk,phone]){
-    const metrics=await readTiming(p);
-    assert.ok(metrics.received>0&&metrics.rendered>=metrics.received);
-    assert.ok(Number.isFinite(metrics.fetchMs)&&metrics.fetchMs>=0);
-    assert.ok(Number.isFinite(metrics.drawMs)&&metrics.drawMs>=0);
-  }
+  const t=performance.now();scene.objects.find(x=>x.id==='caption').text='更新 '+i;seq=i;contentId=await historyId(scene);
+  for(const client of clients)client.write('data: '+JSON.stringify({action:'journal_committed',generation,seq})+'\n\n');
+  await Promise.all([desk,phone].map(p=>p.locator('#wb-text-caption').filter({hasText:'更新 '+i}).waitFor()));
   samples.push(Math.round(performance.now()-t));
  }
  assert.notEqual(await desk.locator('#board').evaluate(c=>c.toDataURL()),before);
  assert.equal(await phone.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- const lastMetrics=await readTiming(desk);
- await new Promise(r=>setTimeout(r,900));
- assert.ok(unchanged>0);
- assert.deepEqual(await readTiming(desk),lastMetrics,'unchanged responses must not replace timings');
+ const lastCanvas=await desk.locator('#board').evaluate(c=>c.toDataURL());
+ const beforeReads=total;await desk.clock.fastForward(5000);
+ await desk.waitForFunction(()=>document.querySelector('#wb-text-caption')?.textContent==='更新 6');
+ for(let i=0;i<100&&total<=beforeReads;i++)await new Promise(r=>setTimeout(r,50));
+ assert.ok(total>beforeReads&&unchanged>0);
+ assert.equal(await desk.locator('#board').evaluate(c=>c.toDataURL()),lastCanvas,'unchanged responses must preserve the canvas');
  assert.equal(reports.length,0,'neither browser may send rendering telemetry');
  assert.equal(await desk.locator('#update-board').isVisible(),false);
  nextVersion=originalVersion==='a'.repeat(20)?'b'.repeat(20):'a'.repeat(20);

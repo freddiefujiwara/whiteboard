@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createPostApp,renderPreview} from '../post.mjs';
+import {createPostApp as createLegacyPostApp} from '../test-support/retired/legacy-post.mjs';
 const board={schema:1,demo:true,objects:[
  {id:'a',type:'rect',x:0,y:0,w:30,h:20,color:'#abcdef'},
  {id:'b',type:'line',x:0,y:0,w:30,h:20,color:'#abcdef'},
@@ -20,7 +21,7 @@ test('renders safe native preview of all board shapes',()=>{
  const {e}=env();const holder=e.document.getElementById('preview');renderPreview(e.document,holder,board);assert.equal(holder.children[0].children.length,4);assert.equal(holder.children[0].children[3].children[0].textContent,'hello');
 });
 test('auth, validation, direct publish, logout and no duplicate submit',async()=>{
- const {e,els,store,calls,cap}=env();const app=createPostApp(e);els.json.value=JSON.stringify(board);app.validate();assert.match(els.status.textContent,/ログインしてください/);assert.equal(els['post-button'].disabled,true);assert.equal(cap.ready,true);
+ const {e,els,store,calls,cap}=env();const app=createLegacyPostApp(e);els.json.value=JSON.stringify(board);app.validate();assert.match(els.status.textContent,/ログインしてください/);assert.equal(els['post-button'].disabled,true);assert.equal(cap.ready,true);
  await cap.login({credential:'cred'});await flush();assert.equal(JSON.parse(store.get('wb-session')).credential,undefined);
  els.json.value='broken';app.validate();assert.equal(els['post-button'].disabled,true);
  els.json.value=JSON.stringify(board);els.json.listeners.input();assert.equal(els['post-button'].disabled,false);
@@ -29,39 +30,39 @@ test('auth, validation, direct publish, logout and no duplicate submit',async()=
 });
 test('magic session, fallback and superseded',async()=>{
  const states={};const {e,els,calls,cap}=env({hash:'#magic=dummy',setThrow:true,reply:b=>b.action==='magic'?{ok:true,viewToken:'dummy',endpoint:'https://example.invalid/live'}:b.action==='publish_view'?states.result??Promise.reject(Error('network')):{ok:true,queued:true}});
- createPostApp(e);await flush();assert.ok(cap.replaced);
+ createLegacyPostApp(e);await flush();assert.ok(cap.replaced);
  els.json.value=JSON.stringify(board);els.json.listeners.input();await els['post-button'].listeners.click();assert.match(els.status.textContent,/GASに保存/);
  assert.equal(calls[1].postId,calls[2].postId);
  states.result={ok:true,superseded:true};await els['post-button'].listeners.click();assert.match(els.status.textContent,/新しい投稿/);
 });
 test('cached session and retry retains ID when both routes fail',async()=>{
  let succeeds=false;const {e,els,calls,session}=env({storage:{'wb-session':JSON.stringify({viewToken:'dummy',endpoint:'https://example.invalid/live'})},removeThrow:true,reply:()=>succeeds?{ok:true}:Promise.reject(Error('network'))});
- createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();await els['post-button'].listeners.click();assert.match(els.status.textContent,/確認できません/);
+ createLegacyPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();await els['post-button'].listeners.click();assert.match(els.status.textContent,/確認できません/);
  succeeds=true;await els['post-button'].listeners.click();assert.equal(calls[0].postId,calls.at(-1).postId);els.logout.listeners.click();
 });
 test('invalid login, missing config, delayed Google script, corrupt storage',async()=>{
- const a=env({endpoint:''});createPostApp(a.e);assert.match(a.els.status.textContent,/未設定/);
- const b=env({google:false,getThrow:true});createPostApp(b.e);assert.ok(b.cap.timer);
+ const a=env({endpoint:''});createLegacyPostApp(a.e);assert.match(a.els.status.textContent,/未設定/);
+ const b=env({google:false,getThrow:true});createLegacyPostApp(b.e);assert.ok(b.cap.timer);
  b.e.window.google={accounts:{id:{initialize(){},renderButton(){b.cap.ready=true}}}};b.cap.timer();assert.ok(b.cap.ready);
- const c=env({hash:'#magic=x',reply:()=>({ok:true,endpoint:'javascript:alert(1)',viewToken:'dummy'})});createPostApp(c.e);await flush();assert.match(c.els.status.textContent,/ログイン失敗/);assert.ok(c.cap.ready);
- const d=env({storage:{'wb-session':'invalid'}});createPostApp(d.e);assert.ok(d.cap.ready);
+ const c=env({hash:'#magic=x',reply:()=>({ok:true,endpoint:'javascript:alert(1)',viewToken:'dummy'})});createLegacyPostApp(c.e);await flush();assert.match(c.els.status.textContent,/ログイン失敗/);assert.ok(c.cap.ready);
+ const d=env({storage:{'wb-session':'invalid'}});createLegacyPostApp(d.e);assert.ok(d.cap.ready);
 });
 
 test('legacy credentials are erased without interrupting the saved viewing session',()=>{
  const a=env({storage:{'wb-session':JSON.stringify({credential:'old',adminToken:'old',endpoint:'https://example.invalid/live',viewToken:'vt'}),'wb-magic-credential':'old'}});
- createPostApp(a.e);assert.equal(a.calls.length,0);assert.equal(a.els.status.textContent,'ログイン済み');assert.equal(a.store.has('wb-magic-credential'),false);
+ createLegacyPostApp(a.e);assert.equal(a.calls.length,0);assert.equal(a.els.status.textContent,'ログイン済み');assert.equal(a.store.has('wb-magic-credential'),false);
  assert.deepEqual(JSON.parse(a.store.get('wb-session')),{endpoint:'https://example.invalid/live',viewToken:'vt'});
- const b=env({storage:{'wb-session':JSON.stringify({endpoint:'javascript:alert(1)',viewToken:'dummy'})}});createPostApp(b.e);assert.ok(b.cap.ready);
+ const b=env({storage:{'wb-session':JSON.stringify({endpoint:'javascript:alert(1)',viewToken:'dummy'})}});createLegacyPostApp(b.e);assert.ok(b.cap.ready);
 });
 test('logout without the Google script still clears the shared session',()=>{
  const {e,els,store,cap}=env({google:false,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy',credential:'cred'}),'wb-magic-credential':'legacy'}});
- createPostApp(e);els.logout.listeners.click();
+ createLegacyPostApp(e);els.logout.listeners.click();
  assert.equal(store.has('wb-session'),false);assert.equal(store.has('wb-magic-credential'),false);assert.ok(cap.reload);
  e.window.google={accounts:{id:{disableAutoSelect(){throw Error();}}}};els.logout.listeners.click();
 });
 
 test('other-tab login and logout reflect immediately',async()=>{
- const {e,els,store,cap}=env();createPostApp(e);
+ const {e,els,store,cap}=env();createLegacyPostApp(e);
  assert.equal(cap.ready,true);
  store.set('wb-session',JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'vt'}));
  e.window.listeners.storage({key:'wb-session'});
@@ -82,7 +83,7 @@ test('edit URL loads the figure JSON into the editor and saving makes a new figu
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
   crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board}}:{ok:true}});
- createPostApp(a.e);await waitForEditor(a.els);
+ createLegacyPostApp(a.e);await waitForEditor(a.els);
  assert.equal(a.calls[0].action,'history_get');assert.equal(a.calls[0].id,id);
  assert.deepEqual(JSON.parse(a.els.json.value),board);
  assert.match(a.els.status.textContent,/編集中/);
@@ -94,12 +95,12 @@ test('edit URL loads the figure JSON into the editor and saving makes a new figu
  const b=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
   reply:()=>({ok:true,entry:{id:'0'.repeat(64),rev:'1',board}})});
- createPostApp(b.e);await flush();
+ createLegacyPostApp(b.e);await flush();
  assert.equal(b.els.status.textContent,'図を取得できません');
 });
 test('edit URL falls back to a local copy when GAS has no editable entry',async()=>{
  const {historyId}=await import('../history-sync.mjs');
- const {createHistoryStore,makeEntry}=await import('../history.mjs');
+ const {createHistoryStore,makeEntry}=await import('../test-support/retired/history.mjs');
  const id=await historyId(board);
  const data=new Map();
  const request=result=>{const r={result};queueMicrotask(()=>r.onsuccess());return r;};
@@ -110,7 +111,7 @@ test('edit URL falls back to a local copy when GAS has no editable entry',async(
  const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,indexedDB:idb,
   crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})}});
- createPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
+ createLegacyPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(a.calls.length,1);assert.equal(a.calls[0].action,'history_get');
  assert.equal(a.els['history-save-panel'].hidden,true);
  assert.deepEqual(JSON.parse(a.els.json.value),board);
@@ -128,20 +129,20 @@ test('edit URL with local miss falls back to GAS; invalid id is ignored',async()
   crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board}}:{ok:true}});
- createPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
+ createLegacyPostApp(a.e);for(let i=0;i<50&&!a.els.json.value;i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(a.calls[0].action,'history_get');
  assert.deepEqual(JSON.parse(a.els.json.value),board);
  const missing=env({pathname:'/whiteboard/post/'+id,indexedDB:idb,crypto:{randomUUID:()=>'p1',subtle:globalThis.crypto.subtle},
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},reply:()=>({ok:false})});
- createPostApp(missing.e);for(let i=0;i<50&&missing.els.status.textContent!=='図を取得できません';i++)await new Promise(r=>setTimeout(r,10));
+ createLegacyPostApp(missing.e);for(let i=0;i<50&&missing.els.status.textContent!=='図を取得できません';i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(missing.els.status.textContent,'図を取得できません');
  const b=env({noSearch:true,search:'?id=not-a-hash',storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})}});
- createPostApp(b.e);await flush();
+ createLegacyPostApp(b.e);await flush();
  assert.equal(b.calls.length,0);assert.equal(b.els.status.textContent,'ログイン済み');
 });
 test('insert checkbox posts to history without replacing the live figure',async()=>{
  const {e,els,calls}=env({storage:{'wb-session':JSON.stringify({viewToken:'dummy',endpoint:'https://example.invalid/live'})},reply:b=>b.action==='insert_history'?{ok:true,inserted:true}:{ok:true}});
- createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();
+ createLegacyPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();
  els['insert-history'].checked=true;
  await els['post-button'].listeners.click();
  assert.equal(calls.filter(x=>x.action==='insert_history').length,1);
@@ -151,7 +152,7 @@ test('insert checkbox posts to history without replacing the live figure',async(
 test('insert falls back to GAS with status',async()=>{
  const {e,els}=env({storage:{'wb-session':JSON.stringify({viewToken:'dummy',endpoint:'https://example.invalid/live'})},reply:(()=>{let n=0;return b=>b.action==='insert_history'&&++n===1?Promise.reject(Error('network')):{ok:true,inserted:true};})()});
  // realtime and GAS share the reply stub; first insert call fails, second succeeds
- createPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();els['insert-history'].checked=true;
+ createLegacyPostApp(e);els.json.value=JSON.stringify(board);els.json.listeners.input();els['insert-history'].checked=true;
  await els['post-button'].listeners.click();
  assert.match(els.status.textContent,/履歴に差し込みました/);
 });
@@ -164,7 +165,7 @@ test('only a verified shared entry can be edited in place, with conflict and ret
  const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:(updates++,reply)});
- createPostApp(a.e);
+ createLegacyPostApp(a.e);
  await a.els['save-history'].listeners.click();assert.equal(updates,0);
  await waitForEditor(a.els);assert.equal(a.els['history-save-panel'].hidden,false);
  a.els.json.value=JSON.stringify(next);a.els.json.listeners.input();
@@ -178,7 +179,7 @@ test('only a verified shared entry can be edited in place, with conflict and ret
  const unchanged=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:{ok:true,entry:{id}}});
- createPostApp(unchanged.e);await waitForEditor(unchanged.els);await unchanged.els['save-history'].listeners.click();assert.match(unchanged.els.status.textContent,/同じURLで履歴を保存しました/);
+ createLegacyPostApp(unchanged.e);await waitForEditor(unchanged.els);await unchanged.els['save-history'].listeners.click();assert.match(unchanged.els.status.textContent,/同じURLで履歴を保存しました/);
 });
 
 
@@ -188,7 +189,7 @@ test('new Pages keeps editing disabled when GAS does not advertise it, even for 
  const id=await historyId(board),contentId=await historyId(updated);
  const a=env({pathname:'/whiteboard/post/'+id,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},
   crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},reply:()=>({ok:true,entry:{id,contentId,rev:'1',board:updated}})});
- createPostApp(a.e);await waitForEditor(a.els);
+ createLegacyPostApp(a.e);await waitForEditor(a.els);
  assert.equal(a.els['history-save-panel'].hidden,true);assert.equal(a.els['save-history'].disabled,true);
  assert.equal(JSON.parse(a.els.json.value).objects[0].text,'edited but disabled');
  await a.els['save-history'].listeners.click();assert.equal(a.calls.length,1);
@@ -201,7 +202,7 @@ test('save same URL uses direct GAS backup after unavailable realtime response',
  const a=env({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,
   storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:'dummy'})},crypto:{randomUUID:()=> 'p',subtle:globalThis.crypto.subtle},
   reply:b=>b.action==='history_get'?{ok:true,entry:{id,rev:'1',board},editable:true}:++updates===1?Promise.reject(Error('network')):{ok:true,entry:{id}}});
- createPostApp(a.e);await waitForEditor(a.els);await a.els['save-history'].listeners.click();
+ createLegacyPostApp(a.e);await waitForEditor(a.els);await a.els['save-history'].listeners.click();
  assert.equal(a.els.status.textContent,'同じURLで履歴を保存しました');assert.equal(updates,2);
  assert.deepEqual(a.calls.at(-1),a.calls.at(-2));
 });
@@ -259,11 +260,11 @@ test('production journal publishes and edits same stable URL with one exact oper
 });
 
 test('production legacy post requires both mode proofs and uses old publish only after authorization',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');
  const scope='c'.repeat(64),token='v'.repeat(40);
  const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/live',viewToken:token})},reply:j=>j.action==='transport_mode'?{ok:true,mode:'legacy',generation:null,scope}:{ok:true,rev:'1'}});
- f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
- createPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
+ f.e.negotiateTransport=negotiateLegacyFixtureTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+ createLegacyPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
  for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
  await f.els['post-button'].listeners.click();assert.deepEqual(f.calls.map(j=>j.action),['transport_mode','transport_mode','publish_view']);
  assert.match(f.els.status.textContent,/通常配信/);
@@ -334,11 +335,11 @@ test('full journal posting requires explicit oldest eviction and insert remains 
  assert.equal(f.calls.find(j=>j.action==='journal_apply').op.type,'insert');assert.match(f.els.status.textContent,/競合/);
 });
 test('production post ignores a late legacy publication after logout',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
  let release,started;const gate=new Promise(r=>release=r),entered=new Promise(r=>started=r);
  const f=env({crypto:globalThis.crypto,storage:{'wb-session':JSON.stringify(session)},reply:async j=>{if(j.action==='transport_mode')return {ok:true,mode:'legacy',generation:null,scope};started();await gate;return {ok:true,rev:'1'};}});
- f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
- const app=createPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
+ f.e.negotiateTransport=negotiateLegacyFixtureTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+ const app=createLegacyPostApp(f.e);f.els.json.value=JSON.stringify(board);f.els.json.listeners.input();
  for(let i=0;i<50&&f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
  const work=f.els['post-button'].listeners.click();await entered;f.els.logout.listeners.click();release();await work;
  assert.equal(f.cap.replaced,undefined);assert.equal(f.els['post-button'].disabled,true);assert.equal(app.canReload(),false);
@@ -372,7 +373,7 @@ test('journal post holds unsubmitted JSON safely on return to baseline, local qu
  assert.equal(reopened.calls.filter(j=>j.action==='journal_apply').length,0);
 });
 test('legacy edit fetch and update response after logout cannot change the current input or saved URL',async()=>{
- const {negotiateProductionTransport}=await import('../transport-mode.mjs');const {historyId}=await import('../history-sync.mjs');
+ const {negotiateLegacyFixtureTransport}=await import('../transport-mode.mjs');const {historyId}=await import('../history-sync.mjs');
  const token='v'.repeat(40),scope='c'.repeat(64),session={endpoint:'https://example.invalid/live',viewToken:token};
  const id=await historyId(board);
  for(const delayed of ['history_get','history_update']){
@@ -384,8 +385,8 @@ test('legacy edit fetch and update response after logout cannot change the curre
    if(j.action==='history_update')return {ok:true,entry:{id,rev:'1',board:j.board,contentId:await historyId(j.board)}};
    throw Error('unexpected '+j.action);
   }});
-  f.e.negotiateTransport=negotiateProductionTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
-  createPostApp(f.e);
+  f.e.negotiateTransport=negotiateLegacyFixtureTransport;f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;
+  createLegacyPostApp(f.e);
   let work;
   if(delayed==='history_update'){await waitForEditor(f.els);f.els.json.value=JSON.stringify({...board,objects:board.objects.map(o=>o.id==='d'?{...o,text:'edit'}:o)});f.els.json.listeners.input();work=f.els['save-history'].listeners.click();}
   await entered;f.els.logout.listeners.click();release();if(work)await work;await flush();
@@ -442,4 +443,38 @@ test('logout while exact receipt acknowledgment waits for the other-tab lock nev
   assert.ok(f.cap.reload);assert.equal(f.els['post-button'].disabled,true);assert.equal(f.cap.replaced,undefined);
   assert.equal(f.calls.filter(j=>j.action==='journal_apply').length,1);
  }
+});
+
+test('unified-only normal post supports Google sign-in, failure, query ID, exact edit refusal and local input validation',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const generation='a'.repeat(64),scope='b'.repeat(64),token='v'.repeat(40),id='1'.repeat(64),contentId=await historyId(board);
+ const session={endpoint:'https://example.invalid/live',viewToken:token};
+ function setup(settings={}){
+  let failure=true,denied=true;
+  const f=env({...settings,crypto:globalThis.crypto,reply:async body=>{
+   if(body.action==='auth'){if(failure)throw Error('login failure');return {ok:true,...session};}
+   if(body.action==='transport_mode')return {ok:true,mode:'unified',generation,scope};
+   if(body.action==='journal_read_view')return {ok:true,unified:true,generation,seq:1,digest:'c'.repeat(64),records:[{id,contentId,version:1,order:1,board}],latestId:id,id,contentId,board,displayCursor:0};
+   if(body.action==='history_get')return denied?{ok:false,error:'not found'}:{ok:true,generation,seq:1,digest:'c'.repeat(64),entry:{id,contentId,version:1,order:1,board}};
+   if(body.action==='journal_apply')return {ok:true,generation,seq:2,digest:'invalid'};
+   throw Error('unexpected action '+body.action);
+  }});
+  f.e.AbortSignal=globalThis.AbortSignal;f.e.localStorage.getItem=k=>f.store.get(k)??null;f.e.window.navigator={locks:{request:async(k,o,fn)=>fn({name:k})}};
+  return {f,allow(){failure=false;denied=false;},denyHistory(){denied=true;}};
+ }
+ const missing=setup({endpoint:'',noSearch:true});createPostApp(missing.f.e);assert.equal(missing.f.els.status.textContent,'認証未設定');
+ const a=setup({search:'?id='+id,href:'https://example.invalid/whiteboard/post/?id='+id});
+ const app=createPostApp(a.f.e);await app.authenticate({credential:'bad'});assert.equal(a.f.els.status.textContent,'ログイン失敗');
+ a.allow();a.denyHistory();await a.f.cap.login({credential:'good'});await flush();
+ assert.match(a.f.els.status.textContent,/図を取得できません/);assert.equal(a.f.els['save-history'].disabled,true);
+ assert.match(a.f.cap.replaced,new RegExp(id+'$'));
+ await a.f.els['save-history'].listeners.click();assert.ok(!a.f.calls.some(x=>x.action==='journal_apply'));
+ const b=setup({pathname:'/whiteboard/post/'+id,href:'https://example.invalid/whiteboard/post/'+id,storage:{'wb-session':JSON.stringify(session)}});
+ b.allow();const editor=createPostApp(b.f.e);await waitForEditor(b.f.els);assert.equal(b.f.els['save-history'].disabled,false);
+ b.f.els.json.value='broken';editor.validate();assert.ok(!editor.canReload());assert.equal(b.f.els['save-history'].disabled,true);
+ b.f.els.json.value=JSON.stringify(board);editor.validate();editor.refresh();
+ await b.f.els['save-history'].listeners.click();assert.ok(b.f.calls.some(x=>x.action==='journal_apply'));assert.match(b.f.els.status.textContent,/履歴を保存できません/);
+ const c=setup({storage:{'wb-session':JSON.stringify(session)}});c.allow();const poster=createPostApp(c.f.e);
+ c.f.els.json.value=JSON.stringify(board);poster.validate();for(let i=0;i<50&&c.f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
+ await c.f.els['post-button'].listeners.click();assert.match(c.f.els.status.textContent,/投稿結果を確認できません/);assert.ok([...c.f.store.keys()].some(k=>k.startsWith('wb-unified:')));
 });

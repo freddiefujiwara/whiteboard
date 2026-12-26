@@ -25,7 +25,7 @@ function waitForRetry(signal){
   signal?.addEventListener('abort',canceled,{once:true});
  });
 }
-export async function negotiateProductionTransport(env,session,signal,{allowOfflineLegacy=false,retryTransient=false}={}){
+async function negotiateTransport(env,session,signal,{allowOfflineLegacy=false,allowLegacy=false,retryTransient=false}={}){
  const authority=env.window.BOARD_ENDPOINT,page=new URL(env.location?.href??'https://invalid.invalid/');
  if(!session?.endpoint||session.endpoint===authority||!session.viewToken||!validEndpoint(authority,page)||!validEndpoint(session.endpoint,page)||session.authority&&session.authority!==authority)throw Error('認証済み通信先を確認できません');
  async function query(url,timeout,attempt=0){
@@ -56,19 +56,20 @@ export async function negotiateProductionTransport(env,session,signal,{allowOffl
   // A prior authenticated legacy session may restore DEVICE-LOCAL drafts.
   // This is not authorization to send any legacy request; recheck both
   // endpoints before network access. Explicit rejection is never fallback.
-  if(allowOfflineLegacy&&!remembered(env.localStorage,authority)){
+  if(allowLegacy&&allowOfflineLegacy&&!remembered(env.localStorage,authority)){
    const cached=JSON.parse(env.localStorage.getItem(legacyMarker(authority))??'null');
    if(cached?.endpoint===session.endpoint&&opaque(cached.scope))return Object.freeze({mode:'legacy-offline',authority});
   }
   throw Error('通信方式を確認できません');
  }
  if(data.mode==='frozen')throw Error('通信方式を確認できません');
+ if(!allowLegacy&&data.mode!=='unified')throw Error('旧方式は終了しました。統一履歴を確認できません');
  const distributor=await query(session.endpoint,5000);
  // A verified unified GAS authority is sufficient for outage recovery. A
  // missing/unknown legacy distributor is never proof of a safe legacy writer.
  if(distributor?(distributor.mode!==data.mode||distributor.scope!==data.scope||distributor.generation!==data.generation):data.mode!=='unified')throw Error('通信方式・世代を確認できません');
  const prior=remembered(env.localStorage,authority);
- if(data.mode==='legacy'&&data.generation===null&&opaque(data.scope)&&!prior){env.localStorage.setItem(legacyMarker(authority),JSON.stringify({endpoint:session.endpoint,scope:data.scope}));const result=Object.freeze({mode:'legacy',authority});known.set(result,{endpoint:session.endpoint,viewToken:session.viewToken});return result;}
+ if(allowLegacy&&data.mode==='legacy'&&data.generation===null&&opaque(data.scope)&&!prior){env.localStorage.setItem(legacyMarker(authority),JSON.stringify({endpoint:session.endpoint,scope:data.scope}));const result=Object.freeze({mode:'legacy',authority});known.set(result,{endpoint:session.endpoint,viewToken:session.viewToken});return result;}
  if(data.mode!=='unified'||!hex(data.generation)||!opaque(data.scope)||prior&&(prior.generation!==data.generation||prior.scope!==data.scope))throw Error('通信方式・世代を確認できません');
  env.localStorage.setItem(marker(authority),JSON.stringify({generation:data.generation,scope:data.scope}));
  const persisted=remembered(env.localStorage,authority);
@@ -76,6 +77,11 @@ export async function negotiateProductionTransport(env,session,signal,{allowOffl
  const synthetic=page.protocol==='http:'&&page.hostname==='127.0.0.1'&&new URL(authority).origin===page.origin&&new URL(session.endpoint).origin===page.origin;
  const result=Object.freeze({mode:'unified',authority,generation:data.generation,scope:data.scope,synthetic});known.set(result,{endpoint:session.endpoint,viewToken:session.viewToken});return result;
 }
+// Normal browser bootstrap cannot authorize a retired remote mode. The
+// compatibility harness below remains solely for existing characterization
+// tests until their legacy browser/UI fixtures have been ported.
+export const negotiateProductionTransport=(env,session,signal,{retryTransient=false}={})=>negotiateTransport(env,session,signal,{retryTransient});
+export const negotiateLegacyFixtureTransport=(env,session,signal,opts)=>negotiateTransport(env,session,signal,{...opts,allowLegacy:true});
 export function productionJournal(env,session,verified,onPending){
  const proof=known.get(verified);
  if(!proof||proof.endpoint!==session.endpoint||proof.viewToken!==session.viewToken||verified.mode!=='unified'||verified.authority!==env.window.BOARD_ENDPOINT)throw Error('統一通信を認証できません');

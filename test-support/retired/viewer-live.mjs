@@ -1,4 +1,4 @@
-import {jsonPost} from './transport.mjs';
+import {jsonPost} from '../../transport.mjs';
 import {isHistoryId,historyId,findLocalHistory,editedEntryId} from './history-sync.mjs';
 import {sameBoard,detachedFrom,STATUS,connectionStatus} from './viewer-history.mjs';
 
@@ -10,18 +10,6 @@ export function realtimeUrl(view){
 }
 export function readView(io,url,view,extra){
  return jsonPost(io.fetch,url,{action:'read_view',token:view.realtime.viewToken,...extra},{signal:io.AbortSignal.timeout(7000)});
-}
-
-// Retired timing links may contain a former reporting credential. Strip it
-// locally without retaining it or making any request. Other fragment fields
-// (such as a login link) are preserved for their normal handler.
-export function stripLegacyMeasure(app){
- const {location,history}=app.io;
- const fragment=new URLSearchParams(location.hash.slice(1));
- if(!fragment.has('measure'))return;
- fragment.delete('measure');
- const rest=fragment.toString();
- try{history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));}catch{}
 }
 
 // The live feed: SSE plus read_view polling, both delivering the same messages.
