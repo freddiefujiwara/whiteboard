@@ -1,6 +1,6 @@
 // Production transport negotiation. Only an authenticated gateway can choose a mode.
 import {jsonPost} from './transport.mjs';
-import {createUnifiedJournalClient} from './unified-stage-client.mjs';
+import {createUnifiedJournalClient} from './unified-journal-client.mjs';
 
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const opaque=hex;

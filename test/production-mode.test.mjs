@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {negotiateProductionTransport,productionJournal} from '../transport-mode.mjs';
-import {createUnifiedJournalClient,createUnifiedStageClient} from '../unified-stage-client.mjs';
+import {createUnifiedJournalClient} from '../unified-journal-client.mjs';
 import {webcrypto} from 'node:crypto';
 
 const generation='a'.repeat(64),scope='c'.repeat(64),digest='d'.repeat(64);
@@ -67,7 +67,7 @@ test('production journal requires generation in all responses and requests while
  assert.deepEqual(f.calls.at(-1),{action:'show_history',id:row.id,generation,token:session.viewToken});
  f.response({ok:true,action:'show_history',id:row.id,cursor:1,generation});
  assert.equal((await journal.show(row.id)).selectedId,row.id);
- assert.throws(()=>createUnifiedStageClient({mode:'unified'}));
+ assert.throws(()=>createUnifiedJournalClient({mode:'staging-isolated'}));
  assert.throws(()=>createUnifiedJournalClient({mode:'legacy'}));
 });
 

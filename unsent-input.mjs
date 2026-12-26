@@ -39,3 +39,27 @@ export function installHeldInputViewer(document,button,output,store,active=()=>t
  button.addEventListener('click',()=>{if(!active())return;output.hidden=!output.hidden;if(!output.hidden){refresh();output.focus();output.select?.();}});
  refresh();return refresh;
 }
+
+// A legacy text draft is a recovery artifact, never a unified operation.
+// Read and copy only; keep every original IndexedDB record and its CAS chain.
+export async function readLegacyDraftRecovery(store,verified,storage){
+ if(!store)return {legacyDrafts:false,legacyEntries:[]};
+ try{
+  const rows=await store.list();
+  if(!Array.isArray(rows))throw Error('invalid legacy draft list');
+  if(!rows.length)return {legacyDrafts:false,legacyEntries:[]};
+  // The old database was authority-scoped, not generation-scoped. A
+  // matching previously authenticated viewer role is required before showing
+  // its private content to a new session. Unknown ownership stays held.
+  const marker=JSON.parse(storage?.getItem('wb-transport-legacy:'+verified?.authority)??'null');
+  if(!/^[a-f0-9]{64}$/.test(verified?.scope??'')||marker?.scope!==verified.scope)
+   return {legacyDrafts:true,legacyEntries:[{held:true,unreadable:true,reason:'legacy scope unverified'}]};
+  return {legacyDrafts:true,legacyEntries:structuredClone(rows)};
+ }catch{return {legacyDrafts:true,legacyEntries:[{held:true,unreadable:true}]};}
+}
+export function includeLegacyRecovery(store,legacyEntries){
+ return {...store,list:()=>{
+  const entries=legacyEntries.map(draft=>({kind:'legacy-text-recovery',draft}));
+  try{return [...entries,...store.list()];}catch{return [...entries,{held:true,unreadable:true}];}
+ }};
+}
