@@ -1,13 +1,19 @@
-import {boardDimensions} from './board-size.mjs';
+// The viewer draws every figure through the Board JSON common renderer
+// (vendor/board-json, SHA-pinned). Whiteboard only owns the stage around
+// it: sizing, the selectable HTML text layer, the image cache and hiding
+// the text that is being edited in place. Figures are always drawn at
+// time 0 (their static appearance); the viewer has no playback.
+import {validateBoard,prepareBoard,renderBoard,fitViewport,boardDimensions} from './vendor/board-json/index.mjs';
 
-const IMAGE_DATA_URI=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
-const MAX_IMAGE_DATA_URI_LENGTH=120000;
 const MAX_CACHED_IMAGES=24;
+// Keep the backing store inside the common renderer's limits on very large
+// or high-density screens instead of failing to draw.
+const MAX_CANVAS_PIXELS=32_000_000,MAX_CANVAS_SIDE=16384,MAX_PIXEL_RATIO=8;
 
-// Fabric and selectable HTML text share this board-to-stage transform.
-function fitViewport(w,h,{width,height}){
- const scale=Math.min(w/width,h/height);
- return {scale,left:(w-width*scale)/2,top:(h-height*scale)/2};
+export function backingPixelRatio(width,height,devicePixelRatio){
+ const wanted=Number.isFinite(devicePixelRatio)&&devicePixelRatio>0?devicePixelRatio:1;
+ const fit=Math.min(MAX_PIXEL_RATIO,Math.sqrt(MAX_CANVAS_PIXELS/(width*height)),MAX_CANVAS_SIDE/width,MAX_CANVAS_SIDE/height)*0.999;
+ return Math.min(wanted,fit);
 }
 
 function createTextLayer(document,layer){
@@ -30,83 +36,66 @@ function createTextLayer(document,layer){
 
 export function createBoardRenderer(env,root,layer){
  const {document,Image}=env;
- let dimensions=boardDimensions();
- const canvas=new env.StaticCanvas('board',{...dimensions,backgroundColor:'#ffffff',renderOnAddRemove:false});
+ const canvas=document.getElementById('board');
  const textLayer=createTextLayer(document,layer);
- let view={scale:1,left:0,top:0};
+ const empty={board:{schema:1,demo:true,objects:[]},dimensions:boardDimensions(),images:new Map()};
+ let scene=empty,dimensions=scene.dimensions;
+ let size={width:0,height:0},view={scale:0,left:0,top:0};
  let navigationLayout=()=>{};
- let renderedObjects=new Map();
  let editingId=null,resizeEditor=null;
  const imageElements=new Map();
 
- function layoutTextLayer(){textLayer.layout(view);resizeEditor?.();}
- // The textarea draws only the active text. Hide its canvas twin so the
- // transparent editor cannot double-print the old glyphs underneath it.
- function setTextEditing(id,resize=null){
-  const old=renderedObjects.get(editingId);
-  if(old)old.obj.visible=true;
-  editingId=id;resizeEditor=resize;
-  const active=renderedObjects.get(id);
-  if(active)active.obj.visible=false;
-  render();
+ async function loadImage(src){
+  if(!imageElements.has(src)){
+   const image=new Image();
+   image.src=src;
+   await image.decode();
+   if(imageElements.size>=MAX_CACHED_IMAGES)imageElements.delete(imageElements.keys().next().value);
+   imageElements.set(src,image);
+  }
+  return imageElements.get(src);
  }
- function render(){canvas.renderAll();layoutTextLayer();}
+
+ function layoutTextLayer(){textLayer.layout(view);resizeEditor?.();}
+ // The textarea draws only the active text. Leave it out of the canvas so
+ // the transparent editor cannot double-print the old glyphs underneath.
+ function visibleScene(){
+  if(editingId===null)return scene;
+  return {...scene,board:{...scene.board,objects:scene.board.objects.filter(o=>o.id!==editingId)}};
+ }
+ function render(){
+  // A hidden stage (login screen) has no size; draw on the next fit.
+  if(size.width>0&&size.height>0){
+   const pixelRatio=backingPixelRatio(size.width,size.height,env.window?.devicePixelRatio);
+   view=renderBoard(canvas,visibleScene(),{...size,pixelRatio,elapsedMs:0});
+  }
+  layoutTextLayer();
+ }
+ function setTextEditing(id,resize=null){editingId=id;resizeEditor=resize;render();}
  function fit(){
   const width=root.clientWidth,height=root.clientHeight;
-  view=fitViewport(width,height,dimensions);
-  canvas.setDimensions({width,height});
-  canvas.setViewportTransform([view.scale,0,0,view.scale,view.left,view.top]);
+  size={width,height};
+  canvas.style.width=`${width}px`;canvas.style.height=`${height}px`;
+  view=width>0&&height>0?fitViewport(width,height,dimensions):{scale:0,left:0,top:0};
   render();
   navigationLayout({width,height,left:view.left,boardWidth:dimensions.width,boardHeight:dimensions.height});
  }
  function setNavigationLayout(callback){navigationLayout=callback;fit();}
 
- async function element(o){
-  const common={left:o.x,top:o.y,originX:'left',originY:'top',objectCaching:false,selectable:false,evented:false,fill:o.color};
-  switch(o.type){
-   case 'rect':return new env.Rect({...common,width:o.w,height:o.h,rx:14,ry:14});
-   case 'text':return new env.Textbox(o.text,{...common,width:o.w,fontSize:o.h,fontFamily:'Arial, sans-serif',fontWeight:'600'});
-   case 'line':return new env.Line([o.x,o.y,o.x+o.w,o.y+o.h],{stroke:o.color,strokeWidth:4,selectable:false,evented:false});
-   case 'image':{
-    const src=o.src;
-    if(typeof src!=='string'||!IMAGE_DATA_URI.test(src)||src.length>MAX_IMAGE_DATA_URI_LENGTH)throw Error('invalid image');
-    if(!imageElements.has(src)){
-     const image=new Image();
-     image.src=src;
-     await image.decode();
-     if(imageElements.size>=MAX_CACHED_IMAGES)imageElements.delete(imageElements.keys().next().value);
-     imageElements.set(src,image);
-    }
-    const image=imageElements.get(src);
-    return new env.FabricImage(image,{...common,scaleX:o.w/image.naturalWidth,scaleY:o.h/image.naturalHeight});
-   }
-   default:throw Error('unknown object');
-  }
+ // Validate and decode before changing the displayed board. An invalid
+ // board throws here; an undecodable image rejects `objects`.
+ function prepare(input){
+  const board=validateBoard(input);
+  return {dimensions:boardDimensions(board),objects:prepareBoard(board,{loadImage})};
  }
-
- // Finish validating and decoding before changing the displayed board.
- function prepare(scene){
-  if(scene?.schema!==1||scene.demo!==true||!Array.isArray(scene.objects)||scene.objects.length>50)throw Error('invalid scene');
-  return {
-   dimensions:boardDimensions(scene),
-   objects:Promise.all(scene.objects.map(async o=>{
-    const sig=JSON.stringify(o),saved=renderedObjects.get(o.id);
-    return [o.id,saved?.sig===sig?saved:{sig,obj:await element(o)}];
-   })),
-  };
- }
- function paint(scene,nextDimensions,objects){
+ function paint(_input,nextDimensions,prepared){
   // Supported orientations have distinct widths and fixed heights.
   const changed=dimensions.width!==nextDimensions.width;
-  dimensions=nextDimensions;
-  const old=renderedObjects.get(editingId);
-  if(old)old.obj.visible=true;
+  dimensions=nextDimensions;scene=prepared;
   editingId=null;resizeEditor=null;
-  canvas.remove(...canvas.getObjects());canvas.add(...objects.map(([,o])=>o.obj));
-  renderedObjects=new Map(objects);
-  textLayer.replace(scene.objects);
+  textLayer.replace(prepared.board.objects);
   if(changed)fit();else render();
  }
 
- return {fit,element,layoutTextLayer,prepare,paint,setTextEditing,setNavigationLayout};
+ return {fit,layoutTextLayer,prepare,paint,setTextEditing,setNavigationLayout};
 }

@@ -10,12 +10,19 @@ const board={schema:1,demo:true,objects:[
  {id:'i',type:'image',x:0,y:70,w:40,h:20,color:'#000000',src:'data:image/png;base64,AAAA'},
 ]};
 const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
+// Canvas 2D stand-in for the common renderer: records every draw call.
+function recordingContext(canvas){
+ const calls=[];canvas.calls=calls;
+ return new Proxy({calls},{get(t,k){if(k in t)return t[k];if(k==='measureText')return s=>({width:s.length*10});return (...a)=>{calls.push([k,...a]);};},set(t,k,v){calls.push(['set',k,v]);return true;}});
+}
+const painted=(canvas,method)=>canvas.calls.filter(c=>c[0]===method);
 
 function makeEnv(opts={}){
  const els={};
  const el=id=>els[id]??={id,hidden:id!=='stage',textContent:'',clientWidth:1200,clientHeight:675,children:[],style:{},
   appendChild(c){this.children.push(c);},replaceChildren(...c){this.children=c;},
-  listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;}};
+  listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;},
+  getContext(){return this.ctx??=recordingContext(this);}};
  const docListeners=[];
  const document={hidden:false,body:{dataset:{},appendChild:el=>{env.appended=el;}},
   createElement:tag=>({tag,children:[],style:{},className:'',textContent:'',listeners:{},attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(e,f){this.listeners[e]=f;},
@@ -1218,18 +1225,57 @@ test('restore confirmation and mutation use only the distributor, never direct G
  assert.deepEqual(calls.map(c=>c[0]),[realtime.endpoint,realtime.endpoint]);
 });
 
-test('editing only hides the active Fabric text and restores cached objects on cancel or repaint',async()=>{
+test('editing leaves only the active text out of the common Canvas and restores it on cancel or repaint',async()=>{
  const {createBoardRenderer}=await import('../board-renderer.mjs');
- const env=makeEnv(),renderer=createBoardRenderer(env,env.document.getElementById('stage'),env.document.getElementById('text-layer'));
- const draw=async()=>{const {dimensions,objects}=renderer.prepare(board);renderer.paint(board,dimensions,await objects);};
- await draw();
- const [rect,text,line,image]=env.canvas.objects;let resizes=0;
- const textEl=env.document.getElementById('text-layer').children[0];assert.equal(textEl.tabIndex,0);assert.equal(textEl.attrs.role,'button');assert.match(textEl.attrs['aria-label'],/文字を編集/);
- renderer.setTextEditing('t',()=>resizes++);assert.equal(text.visible,false);assert.equal(rect.visible,undefined);assert.equal(line.visible,undefined);assert.equal(image.visible,undefined);
+ const env=makeEnv(),canvas=env.document.getElementById('board'),renderer=createBoardRenderer(env,env.document.getElementById('stage'),env.document.getElementById('text-layer'));
+ const draw=async(b=board)=>{const {dimensions,objects}=renderer.prepare(b);renderer.paint(b,dimensions,await objects);};
+ const texts=()=>painted(canvas,'fillText').map(c=>c[1]);
+ const reset=()=>{canvas.calls.length=0;};
+ renderer.fit();await draw();
+ assert.deepEqual(texts(),['hi']);assert.equal(painted(canvas,'drawImage').length,1);assert.equal(painted(canvas,'roundRect').length,1);
+ assert.equal(canvas.width,1200);assert.equal(canvas.style.width,'1200px');
+ const textEl=env.document.getElementById('text-layer').children[0];assert.equal(textEl.tabIndex,0);assert.equal(textEl.attrs.role,'button');assert.match(textEl.attrs['aria-label'],/文字を編集/);assert.equal(textEl.style.left,'10px');
+ let resizes=0;reset();
+ renderer.setTextEditing('t',()=>resizes++);assert.deepEqual(texts(),[]);assert.equal(painted(canvas,'drawImage').length,1);assert.equal(painted(canvas,'roundRect').length,1);
  const first=resizes;renderer.fit();assert.ok(resizes>first);
- renderer.setTextEditing(null);assert.equal(text.visible,true);
- renderer.setTextEditing('t',()=>resizes++);await draw();assert.equal(env.canvas.objects[1],text);assert.equal(text.visible,true);
- renderer.setTextEditing('missing');assert.equal(text.visible,true);renderer.setTextEditing(null);
+ reset();renderer.setTextEditing(null);assert.deepEqual(texts(),['hi']);
+ renderer.setTextEditing('t',()=>resizes++);reset();await draw();assert.deepEqual(texts(),['hi']);
+ reset();renderer.setTextEditing('missing');assert.deepEqual(texts(),['hi']);renderer.setTextEditing(null);
+});
+
+test('common renderer: validation, image cache, hidden stage, orientation and pixel-ratio limits',async()=>{
+ const {createBoardRenderer,backingPixelRatio}=await import('../board-renderer.mjs');
+ const env=makeEnv(),stage=env.document.getElementById('stage'),canvas=env.document.getElementById('board');
+ let decodes=0;env.Image=class{async decode(){decodes++;if(this.src.endsWith('BAD='))throw Error('decode');}};
+ const renderer=createBoardRenderer(env,stage,env.document.getElementById('text-layer'));
+ const layouts=[];renderer.setNavigationLayout(l=>layouts.push(l));
+ assert.deepEqual(layouts.at(-1),{width:1200,height:675,left:0,boardWidth:1200,boardHeight:675});
+ const draw=async b=>{const {dimensions,objects}=renderer.prepare(b);renderer.paint(b,dimensions,await objects);};
+ // Invalid boards never reach the screen; the common library decides.
+ assert.throws(()=>renderer.prepare(null),/Invalid Board JSON/);
+ assert.throws(()=>renderer.prepare({schema:1,demo:true,objects:[{id:'l',type:'line',x:0,y:0,w:10,h:0,color:'#000000'}]}),/position or size/);
+ await assert.rejects(renderer.prepare({schema:1,demo:true,objects:[{id:'i',type:'image',x:0,y:0,w:1,h:1,src:'data:image/png;base64,BAD='}]}).objects,/decode/);
+ // Images decode once and the cache keeps at most 24.
+ const many={schema:1,demo:true,objects:Array.from({length:25},(_,i)=>({id:'i'+i,type:'image',x:0,y:0,w:10,h:10,color:'#000000',src:'data:image/png;base64,AA'+String(i).padStart(2,'A')}))};
+ decodes=0;await draw(many);assert.equal(decodes,25);assert.equal(painted(canvas,'drawImage').slice(-25).length,25);
+ await draw({...many,objects:many.objects.slice(1)});assert.equal(decodes,25);
+ await draw({...many,objects:many.objects.slice(0,1)});assert.equal(decodes,26);
+ // A hidden stage has no size: nothing is drawn until it is fitted again.
+ canvas.calls.length=0;stage.clientWidth=0;renderer.fit();assert.equal(canvas.calls.length,0);assert.equal(layouts.at(-1).left,0);
+ // Portrait boards refit the stage; schema 2 shapes draw in their time-0 state.
+ stage.clientWidth=1200;
+ const v2={schema:2,demo:true,orientation:'portrait',objects:[
+  {id:'e',type:'ellipse',x:10,y:10,w:100,h:50,color:'#ff0000',animation:{durationMs:1000,keyframes:[{t:0,translateX:40,opacity:0.5},{t:1000,translateX:400,opacity:1}]}},
+  {id:'p',type:'polygon',x:0,y:0,w:100,h:100,color:'#00ff00',points:[[0,0],[1,0],[0,1]]}]};
+ canvas.calls.length=0;await draw(v2);
+ assert.equal(layouts.at(-1).boardWidth,675);assert.equal(painted(canvas,'ellipse').length,1);assert.equal(painted(canvas,'closePath').length,1);
+ assert.deepEqual(painted(canvas,'translate')[0],['translate',10+50+40,10+25]);
+ assert.ok(canvas.calls.some(c=>c[0]==='set'&&c[1]==='globalAlpha'));
+ // Very large or dense screens stay inside the renderer's backing-store limits.
+ assert.equal(backingPixelRatio(1200,675,2),2);assert.equal(backingPixelRatio(1200,675,undefined),1);assert.equal(backingPixelRatio(1200,675,-1),1);
+ const r=backingPixelRatio(3840,2160,3);assert.ok(3840*r*2160*r<=32_000_000&&r<3);
+ assert.ok(backingPixelRatio(16000,10,4)*16000<=16384);
+ env.window.devicePixelRatio=2;renderer.fit();assert.equal(canvas.width,2400);
 });
 
 // Production entry point mode dispatch: no legacy traffic before proof.

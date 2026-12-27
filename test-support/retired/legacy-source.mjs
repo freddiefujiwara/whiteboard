@@ -3,7 +3,7 @@ import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from '../../pptx.mjs';
 import {createHistoryStore} from './history.mjs';
-import {createBoardRenderer} from '../../board-renderer.mjs';
+import {createBoardRenderer} from './fabric-board-renderer.mjs';
 import {createViewerAddress} from './viewer-history.mjs';
 import {installLocalHistory,installArchive,installStartup} from './viewer-archive.mjs';
 import {installLiveFeed} from './viewer-live.mjs';

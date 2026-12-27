@@ -1,6 +1,7 @@
 import {boardDimensions, fitViewport} from './geometry.mjs';
 import {validateBoard} from './validation.mjs';
 import {drawShape} from './shapes.mjs';
+import {evaluateAnimation, applyAnimationTransform, animationImageSources} from './animation.mjs';
 
 /** Decode before drawing: invalid images reject instead of partially painting. */
 export async function decodeDataImage(src) {
@@ -13,8 +14,12 @@ export async function decodeDataImage(src) {
 export async function prepareBoard(input, {loadImage = decodeDataImage} = {}) {
   const board = validateBoard(input);
   const images = new Map();
+  // Pre-decode every image an element can switch to, so a keyframe image
+  // switch never waits on a decode during playback.
   for (const object of board.objects) {
-    if (object.type === 'image' && !images.has(object.src)) images.set(object.src, Promise.resolve().then(() => loadImage(object.src)));
+    for (const src of animationImageSources(object)) {
+      if (!images.has(src)) images.set(src, Promise.resolve().then(() => loadImage(src)));
+    }
   }
   const decoded = await Promise.all(Array.from(images, async ([src, pending]) => [src, await pending]));
   return {board, dimensions: boardDimensions(board), images: new Map(decoded)};
@@ -57,10 +62,17 @@ function drawText(ctx, object, dimensions, style) {
   } finally { ctx.restore(); }
 }
 
-/** Single-object renderer, in board coordinates. Keep shape and animation extensions here or in imported modules. */
-export function drawObject(ctx, object, dimensions, images, style = DEFAULT_STYLE) {
+/**
+ * Single-object renderer, in board coordinates. An animated element is
+ * evaluated at `elapsedMs` (default 0, the static appearance) and drawn
+ * under its transform; an image element draws the evaluated keyframe
+ * image, falling back to its own src before the first switch.
+ */
+export function drawObject(ctx, object, dimensions, images, style = DEFAULT_STYLE, elapsedMs = 0) {
   ctx.save();
   try {
+    const state = object.animation ? evaluateAnimation(object.animation, elapsedMs) : undefined;
+    if (state) applyAnimationTransform(ctx, object, state);
     ctx.fillStyle = ctx.strokeStyle = object.color;
     switch (object.type) {
       case 'rect':
@@ -76,7 +88,7 @@ export function drawObject(ctx, object, dimensions, images, style = DEFAULT_STYL
         ctx.stroke();
         break;
       case 'text': drawText(ctx, object, dimensions, style); break;
-      case 'image': ctx.drawImage(images.get(object.src), object.x, object.y, object.w, object.h); break;
+      case 'image': ctx.drawImage(images.get(state?.src ?? object.src), object.x, object.y, object.w, object.h); break;
       case 'ellipse':
       case 'polygon': drawShape(ctx, object); break;
       default: throw new TypeError('Unsupported board object type');
@@ -84,9 +96,14 @@ export function drawObject(ctx, object, dimensions, images, style = DEFAULT_STYL
   } finally { ctx.restore(); }
 }
 
-/** Draw a prepared scene onto a full-viewport Canvas, with an aspect-fit logical board. */
+/**
+ * Draw a prepared scene onto a full-viewport Canvas, with an aspect-fit
+ * logical board. `elapsedMs` is the explicit playback position (default
+ * 0, the static appearance); the host owns timers and UI.
+ */
 export function renderBoard(canvas, prepared, options = {}) {
-  const {width = canvas.clientWidth, height = canvas.clientHeight, pixelRatio = globalThis.devicePixelRatio ?? 1, style: styleOverrides = {}} = options;
+  const {width = canvas.clientWidth, height = canvas.clientHeight, pixelRatio = globalThis.devicePixelRatio ?? 1, style: styleOverrides = {}, elapsedMs = 0} = options;
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) throw new RangeError('Invalid animation elapsed time');
   const {board, dimensions, images} = prepared;
   const view = fitViewport(width, height, dimensions);
   if (!Number.isFinite(pixelRatio) || pixelRatio <= 0 || pixelRatio > 8) throw new RangeError('Invalid pixel ratio');
@@ -111,7 +128,7 @@ export function renderBoard(canvas, prepared, options = {}) {
     ctx.beginPath();
     ctx.rect(0, 0, dimensions.width, dimensions.height);
     ctx.clip();
-    for (const object of board.objects) drawObject(ctx, object, dimensions, images, style);
+    for (const object of board.objects) drawObject(ctx, object, dimensions, images, style, elapsedMs);
   } finally { ctx.restore(); }
   return view;
 }

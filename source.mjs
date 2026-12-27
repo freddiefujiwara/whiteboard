@@ -1,4 +1,3 @@
-import {StaticCanvas,Rect,Textbox,Line,FabricImage} from 'fabric';
 import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
 import {createBoardRenderer} from './board-renderer.mjs';
@@ -105,7 +104,7 @@ export function createApp(env){
  app.session.start();
  installVersionCheck(app);
  installBannerActions(app);
- return {fit:renderer.fit,poll:(...a)=>app.poll?.(...a),navigateHistory:(...a)=>app.navigateHistory?.(...a),navigateSharedHistory:(...a)=>app.navigateSharedHistory?.(...a),onCredential:app.onCredential,connectSse:(...a)=>app.connectSse?.(...a),startLogin:app.startLogin,checkVersion:app.checkVersion,element:renderer.element,layoutTextLayer:renderer.layoutTextLayer,openSnapshot:(...a)=>app.openSnapshot?.(...a),
+ return {fit:renderer.fit,poll:(...a)=>app.poll?.(...a),navigateHistory:(...a)=>app.navigateHistory?.(...a),navigateSharedHistory:(...a)=>app.navigateSharedHistory?.(...a),onCredential:app.onCredential,connectSse:(...a)=>app.connectSse?.(...a),startLogin:app.startLogin,checkVersion:app.checkVersion,layoutTextLayer:renderer.layoutTextLayer,openSnapshot:(...a)=>app.openSnapshot?.(...a),
   get keepAwake(){return keepAwake.current;},
   getState:()=>({rev:view.rev,linked:view.linked,errors:view.errors,currentBoard:view.currentBoard,last:view.last,inFlight:view.inFlight})};
 }
@@ -115,7 +114,7 @@ if(typeof document!=='undefined'&&document.getElementById('stage')){
  createApp({document,window,location,localStorage,fetch:window.fetch.bind(window),EventSource,ResizeObserver,Image,history,performance,DOMParser,
   setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window),
   setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),
-  AbortSignal,negotiateTransport:negotiateProductionTransport,navigator:window.navigator,indexedDB:window.indexedDB,draftStore:window.indexedDB?createTextDraftStore(window.indexedDB,window.BOARD_ENDPOINT):null,crypto:window.crypto,StaticCanvas,Rect,Textbox,Line,FabricImage,PptxGenJS,saveBoardAsPptx,
+  AbortSignal,negotiateTransport:negotiateProductionTransport,navigator:window.navigator,indexedDB:window.indexedDB,draftStore:window.indexedDB?createTextDraftStore(window.indexedDB,window.BOARD_ENDPOINT):null,crypto:window.crypto,PptxGenJS,saveBoardAsPptx,
   get google(){return window.google;}});
 }
 /* c8 ignore stop */

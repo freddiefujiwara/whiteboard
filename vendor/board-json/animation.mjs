@@ -1,8 +1,8 @@
 import {validateImageSource} from './validation.mjs';
 
 /**
- * Board JSON schema 2 animation (01-1A3), isolated from the shared
- * validation/renderer entry points until the 01-1C joint integration.
+ * Board JSON schema 2 animation (01-1A3), registered in the shared
+ * validation/renderer entry points by the 01-1C joint integration.
  *
  * This module only validates declarative keyframes, evaluates the state at
  * an explicit elapsed time, and applies the resulting transform to a Canvas

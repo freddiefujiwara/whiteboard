@@ -1,12 +1,14 @@
-// 02A preparation: pin how the existing Whiteboard v1 viewer/PPT boards behave
-// under the Board JSON common library before the viewer is switched to it.
-// Nothing here changes runtime behaviour; source.mjs/pptx.mjs are untouched.
+// 02A: the viewer, posting and PPT export validate and draw through the
+// SHA-pinned Board JSON common library. These tests pin the vendored version
+// and the v1 compatibility the switch relies on.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {validateBoard, SUPPORTED_SCHEMAS} from '../vendor/board-json/index.mjs';
 import {addBoardSlide} from '../pptx.mjs';
+import {validatePost} from '../board-validation.mjs';
+import {canonicalBoard} from '../board.mjs';
 
 const vendor = new URL('../vendor/board-json/', import.meta.url);
 const lock = JSON.parse(readFileSync(new URL('lock.json', vendor)));
@@ -65,16 +67,42 @@ test('stricter in the common library (Whiteboard viewer currently accepts these)
   rejects(v1(obj({type: 'rect'}), obj({type: 'rect'})), /Duplicate/);
 });
 
-test('schema 2 is accepted by the library but not yet by Whiteboard PPT export', () => {
+test('schema 2 is accepted by the library and by PPT export, but Whiteboard posting stays v1', () => {
   assert.deepEqual([...SUPPORTED_SCHEMAS], [1, 2]);
   const board = {schema: 2, demo: true, objects: [obj({id: 'e', type: 'ellipse'})]};
   assert.equal(validateBoard(board).objects[0].type, 'ellipse');
-  assert.throws(() => addBoardSlide({addSlide: () => ({}), shapes: {}}, board), /invalid scene/);
+  const calls = [];
+  addBoardSlide({addSlide: () => ({addShape: (...a) => calls.push(a)}), shapes: {OVAL: 'ellipse'}}, board);
+  assert.equal(calls[0][0], 'ellipse');
+  assert.throws(() => validatePost(JSON.stringify(board)), /v1/);
 });
 
-test('schema 2 element animation still fails closed in the pinned library', () => {
+test('schema 2 element animation is registered in the pinned library (79938fa)', () => {
+  assert.equal(lock.commit, '79938fa112f9591f73239e9a9bc0085a574cd4a9');
+  const animated = validateBoard({schema: 2, demo: true, objects: [obj({type: 'rect', animation: {durationMs: 10, keyframes: [{t: 0}, {t: 10, opacity: 0}]}})]});
+  assert.equal(animated.objects[0].animation.keyframes.length, 2);
   rejects({schema: 2, demo: true, objects: [obj({type: 'rect', animation: {}})]}, /animation/);
+  // v1 has no animation field: like any unknown v1 field it is not carried into the canonical form.
+  const v1Animated = validateBoard({schema: 1, demo: true, objects: [obj({type: 'rect', animation: {durationMs: 10, keyframes: [{t: 0}, {t: 10}]}})]});
+  assert.equal('animation' in v1Animated.objects[0], false);
 });
 
-test.todo('02A: PPT export of an animated schema 2 board uses the time-0 state (after animation side of 01-1C)');
-test.todo('02A: viewer renders via prepareBoard/renderBoard with pixel parity to the Fabric viewer on representative boards');
+test('posting validates with the common library and keeps the v1 canonical form and history ID input', () => {
+  const canonical = validatePost(JSON.stringify(repoBoard));
+  assert.deepEqual(canonical, validateBoard(repoBoard));
+  assert.equal(JSON.stringify(canonical), JSON.stringify(canonicalBoard(repoBoard)));
+  // Everything the library rejects is rejected at posting time with a Japanese message.
+  const cases = [
+    [{...v1(), demo: false}, /Board JSON v1/],
+    [{...v1(), orientation: 'sideways'}, /向き/],
+    [v1(obj({type: 'star'})), /不正なオブジェクト/],
+    [v1(obj({type: 'rect'}), obj({type: 'rect'})), /不正なオブジェクト/],
+    [v1(null), /不正なオブジェクト/],
+    [v1(obj({type: 'image', src: 'data:image/png;base64,AAA'})), /不正な画像/],
+    [v1(obj({type: 'line', w: 300, h: 0})), /不正な位置/],
+    [v1(obj({type: 'text', text: 'a'.repeat(201)})), /不正な位置・サイズ・色・テキスト/],
+    [null, /Board JSON v1/],
+  ];
+  for (const [board, re] of cases) assert.throws(() => validatePost(JSON.stringify(board)), re);
+  assert.throws(() => validatePost('x'.repeat(200001)), /大きすぎ/);
+});

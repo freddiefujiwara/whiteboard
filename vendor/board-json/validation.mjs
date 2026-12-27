@@ -1,5 +1,6 @@
 import {boardDimensions} from './geometry.mjs';
 import {SHAPE_TYPES, normalizeShape} from './shapes.mjs';
+import {normalizeAnimation, assertAnimationImageBudget} from './animation.mjs';
 
 export const V1_TYPES = Object.freeze(['rect', 'text', 'line', 'image']);
 export const SUPPORTED_SCHEMAS = Object.freeze([1, 2]);
@@ -35,11 +36,14 @@ export function normalizeObjectBase(object, types = V1_TYPES) {
   return result;
 }
 
-// schema 2: v1 types plus ellipse/polygon (01-1C shapes side). Element
-// animation is not integrated yet, so it fails closed instead of being dropped.
+// schema 2: v1 types plus ellipse/polygon, each with an optional element
+// animation (01-1C). The canonical animation is appended after the base
+// fields (and after polygon points / image src), and invalid animation
+// data fails closed instead of being dropped.
 function normalizeV2Object(object) {
-  if (object?.animation !== undefined) throw new TypeError('Unsupported board object animation');
-  return SHAPE_TYPES.includes(object?.type) ? normalizeShape(object) : normalizeObjectBase(object);
+  const base = SHAPE_TYPES.includes(object?.type) ? normalizeShape(object) : normalizeObjectBase(object);
+  if (object.animation === undefined) return base;
+  return {...base, animation: normalizeAnimation(object.animation, base)};
 }
 
 export function validateBoard(board) {
@@ -56,6 +60,13 @@ export function validateBoard(board) {
     seen.add(normalized.id);
     return normalized;
   });
+  // Charge the board-wide image budget on the authored objects: every
+  // authored keyframe src occurrence counts, repeats included, while the
+  // canonical form above keeps only actual switches. Running this after
+  // normalization means malformed objects report their own error first,
+  // and re-validating a canonical board stays within the budget it
+  // already passed.
+  if (schema === 2) assertAnimationImageBudget(board.objects);
   const {orientation} = board;
   return {schema, demo: true, ...(orientation === undefined ? {} : {orientation}), objects};
 }
