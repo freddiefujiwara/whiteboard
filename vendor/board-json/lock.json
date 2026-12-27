@@ -1,0 +1,12 @@
+{
+  "commit": "c10d4d80705b3d5869eda514c621644502b3f1e1",
+  "source": "https://freddiefujiwara.com/board-json/versions/c10d4d80705b3d5869eda514c621644502b3f1e1/",
+  "hashes": {
+    "animation.mjs": "2ef7d4fa19d48dae9051a9a21198b1716cff5a9f0594b0f014aa5b663c287eee",
+    "geometry.mjs": "8b78824665de3fffc84391719a9f9ea8bfd496d76646ee521ab7436121481805",
+    "index.mjs": "864a6daf16c6f39952279eb3f9e7ed751c2901bd56cd75c609ce45f458b3585e",
+    "renderer.mjs": "69a6134345bd050bfd7b21d5d9e0ff0aac242936f4c6fb52c51f7ab230126f52",
+    "shapes.mjs": "12b4c2fa41d6c819474a8607fc0a7717022c1ad88aa7e608bf2196eb4869bdc7",
+    "validation.mjs": "59c255c58ac25e5fe30e5381181e948f66361784efc1a13f9e486da9b2f54d19"
+  }
+}
