@@ -1,6 +1,6 @@
 # whiteboard — 通話ホワイトボード（表示側・最小試作）
 
-Fabric.jsで1枚の図をほぼ全画面に表示します。保存側は
+Board JSON 共通ライブラリ（`vendor/board-json`、board-json のSHA固定版）の Canvas 描画で1枚の図をほぼ全画面に表示します。保存側は
 [whiteboard-gas](https://github.com/freddiefujiwara/whiteboard-gas) で、
 Google Driveの `API/whiteboard/board.json` を読み書きします。
 
@@ -12,7 +12,7 @@ GASのスクリプトプロパティと権限のある呼び出し側だけで�
 ## 動き
 
 - GASに最新版を聞き、新しい版のときだけ描き直します。
-  変更されていない描画オブジェクトと画像は再利用します。
+  デコード済みの画像は再利用します（最大24件）。
 - 閲覧はアクティブ時でおおむね700msごと（応答が返ってから次へ、
   リクエストの重複なし）。しばらく更新がなければ1.8秒ごと、
   別タブでは停止します。
@@ -21,10 +21,13 @@ GASのスクリプトプロパティと権限のある呼び出し側だけで�
   画面の縦横にかかわらず全体を等倍拡縮して中央に表示します。
   資料の向きは自動回転せず、PowerPointも同じ向きで保存します。
   PowerPointのファイル名は表示中の図の個別URLにあるIDを使った `<id>.pptx` です。IDを算出できないときは `whiteboard.pptx` になります。
-   `rect/text/line/image` に対応します。
-  Fabric.jsの内部JSONを無制限に受け付けるのではなく、許可した
-  部品だけを同じ描画ライブラリで扱います。画像は外部URLではなく
+   投稿は `schema:1` の `rect/text/line/image` に対応します。
+  表示・投稿・PowerPoint保存は同じ共通ライブラリの `validateBoard` で検証し、
+  表示とPowerPointは常に時刻0（アニメーションの静止状態）を使います。
+  共通ライブラリが受け付ける schema 2（ellipse/polygon・アニメーション）も表示とPowerPoint保存はできますが、
+  投稿での schema 2 有効化は別途承認後です。画像は外部URLではなく
   data URLで1ファイルに持ちます。
+  共通ライブラリの更新は `node scripts/sync-board-json.mjs <40桁SHA>` で、公開manifestのsha256照合後に `vendor/board-json/lock.json` ごと差し替えます。
 - Googleスライド連携、PNG生成、閲覧ログインは試作の対象外です。
 
 ## 開発
