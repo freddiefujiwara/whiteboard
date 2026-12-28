@@ -482,12 +482,20 @@ if(process.env.WHITEBOARD_SCHEMA_V2_CIT==='1')test('schema 2 Faceboard idle: act
  const download=a.waitForEvent('download');await a.locator('#pptx-save').click();assert.equal((await download).suggestedFilename(),id+'.pptx');
  // During an outage, schema2 is queued in the real GAS adapter; both live
  // screens retain the confirmed figure until the witnessed replay succeeds.
+ const beforeRecovery=h.head().state.seq;
  await h.f.stop();
  await p.locator('#json').fill(JSON.stringify(scene));await p.locator('#post-button').click();
  await h.status(p,'GAS受理・本反映待ち');assert.equal(h.f.gas.gas.post('journal_read').pendingCount,1);
  assert.equal(await a.locator('#wb-text-state').textContent(),'修正済み');
  h.f.launch({bootstrap:false});await h.f.ready();
- await h.settled();assert.equal(h.f.gas.gas.post('journal_read').pendingCount,0);
+ // A settled old head is not proof the queued operation was replayed.
+ await eventually(()=>{
+  const remote=h.f.gas.gas.post('journal_read'),local=h.head();
+  return local.state.seq===beforeRecovery+1&&remote.confirmed.state.seq===beforeRecovery+1&&
+   remote.pendingCount===0&&remote.confirmed.digest===local.digest&&
+   h.f.readDisk().ackedSeq===beforeRecovery+1&&h.f.witness().rows===beforeRecovery+1;
+ },'exact v2 queued operation witnessed and projected',15000);
+ assert.equal(h.f.gas.gas.post('journal_read').pendingCount,0);
  await b.locator('#wb-text-state').filter({hasText:'待機中'}).waitFor();
  // Reloaded individual URLs stay pinned to their existing record.
  await a.goto(h.base);await a.locator('#wb-text-state').filter({hasText:'待機中'}).waitFor();
