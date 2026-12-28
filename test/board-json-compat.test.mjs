@@ -1,29 +1,25 @@
 // 02A: the viewer, posting and PPT export validate and draw through the
-// SHA-pinned Board JSON common library. These tests pin the vendored version
-// and the v1 compatibility the switch relies on.
+// Board JSON common library. These tests pin the installed npm version and
+// the v1 compatibility the switch relies on.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {validateBoard, SUPPORTED_SCHEMAS} from '../vendor/board-json/index.mjs';
+import {validateBoard, SUPPORTED_SCHEMAS} from 'board-json';
 import {addBoardSlide} from '../pptx.mjs';
 import {validatePost} from '../board-validation.mjs';
 import {canonicalBoard} from '../board.mjs';
 
-const vendor = new URL('../vendor/board-json/', import.meta.url);
-const lock = JSON.parse(readFileSync(new URL('lock.json', vendor)));
+const installed = JSON.parse(readFileSync(new URL('../node_modules/board-json/package.json', import.meta.url)));
+const own = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const repoBoard = JSON.parse(readFileSync(new URL('../board.json', import.meta.url)));
 const obj = (o) => ({id: 'o', x: 0, y: 0, w: 10, h: 10, color: '#000000', ...o});
 const v1 = (...objects) => ({schema: 1, demo: true, objects});
 const rejects = (board, re) => assert.throws(() => validateBoard(board), re);
 
-test('vendored board-json matches the SHA-pinned published manifest', () => {
-  assert.match(lock.commit, /^[0-9a-f]{40}$/);
-  assert.ok(Object.keys(lock.hashes).length >= 6);
-  for (const [file, hash] of Object.entries(lock.hashes)) {
-    const actual = createHash('sha256').update(readFileSync(new URL(file, vendor))).digest('hex');
-    assert.equal(actual, hash, file);
-  }
+test('board-json comes from the pinned npm package', () => {
+  assert.equal(own.dependencies['board-json'], '1.0.1');
+  assert.equal(installed.name, 'board-json');
+  assert.equal(installed.version, '1.0.1');
 });
 
 test('repo board.json and test fixtures validate; canonical form only adds default text', () => {
@@ -77,8 +73,8 @@ test('schema 2 is accepted by the library and by PPT export, but Whiteboard post
   assert.throws(() => validatePost(JSON.stringify(board)), /v1/);
 });
 
-test('schema 2 element animation is registered in the pinned library (79938fa)', () => {
-  assert.equal(lock.commit, '79938fa112f9591f73239e9a9bc0085a574cd4a9');
+test('schema 2 element animation is registered in the pinned library (1.0.1)', () => {
+  assert.equal(installed.version, '1.0.1');
   const animated = validateBoard({schema: 2, demo: true, objects: [obj({type: 'rect', animation: {durationMs: 10, keyframes: [{t: 0}, {t: 10, opacity: 0}]}})]});
   assert.equal(animated.objects[0].animation.keyframes.length, 2);
   rejects({schema: 2, demo: true, objects: [obj({type: 'rect', animation: {}})]}, /animation/);

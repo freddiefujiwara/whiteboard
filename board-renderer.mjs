@@ -1,9 +1,9 @@
 // The viewer draws every figure through the Board JSON common renderer
-// (vendor/board-json, SHA-pinned). Whiteboard only owns the stage around
+// (the pinned board-json npm package). Whiteboard only owns the stage around
 // it: sizing, the selectable HTML text layer, the image cache and hiding
 // the text that is being edited in place. Figures are always drawn at
 // time 0 (their static appearance); the viewer has no playback.
-import {validateBoard,prepareBoard,renderBoard,fitViewport,boardDimensions} from './vendor/board-json/index.mjs';
+import {validateBoard,prepareBoard,renderBoard,fitViewport,boardDimensions} from 'board-json';
 
 const MAX_CACHED_IMAGES=24;
 // Keep the backing store inside the common renderer's limits on very large

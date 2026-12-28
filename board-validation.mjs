@@ -3,7 +3,7 @@
 // would refuse to draw. Whiteboard posting stays on schema 1 for now: the
 // history ID, the journal and the server accept v1 boards only, and
 // enabling schema 2 there is a separate, approved step.
-import {validateBoard} from './vendor/board-json/index.mjs';
+import {validateBoard} from 'board-json';
 import {canonicalBoard} from './board.mjs';
 
 const MESSAGES=[
