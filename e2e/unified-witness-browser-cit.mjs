@@ -38,7 +38,7 @@ async function pages(f,t){
   }
   if(url.pathname==='/whiteboard/gas')return proxy(req,res,f.gas.url);
   if(url.pathname==='/whiteboard/config.js'){res.writeHead(200,{'Content-Type':'text/javascript'}).end('window.BOARD_ENDPOINT='+JSON.stringify(origin+'/whiteboard/gas')+';window.GOOGLE_CLIENT_ID="synthetic-client";');return;}
-  const files={'/whiteboard/':'index.html','/whiteboard/app.js':'app.js','/whiteboard/post/':'post/index.html','/whiteboard/post/app.js':'post/app.js','/whiteboard/magic/':'magic/index.html','/whiteboard/magic/app.js':'magic/app.js'};
+  const files={'/whiteboard/':'index.html','/whiteboard/app.js':'app.js','/whiteboard/pptx-lib.js':'pptx-lib.js','/whiteboard/post/':'post/index.html','/whiteboard/post/app.js':'post/app.js','/whiteboard/magic/':'magic/index.html','/whiteboard/magic/app.js':'magic/app.js'};
   let file=files[url.pathname];
   if(!file&&/^\/whiteboard\/(?:post\/)?[a-f0-9]{64}\/?$/.test(url.pathname))file='404.html';
   if(!file){res.writeHead(404).end();return;}
