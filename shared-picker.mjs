@@ -1,5 +1,5 @@
 import {renderPreview} from './board-preview.mjs';
-import {validatePost} from './board-validation.mjs';
+import {validateStoredBoard} from './board-validation.mjs';
 
 // One authenticated show_history per explicit choice. Local navigation and
 // opening/closing this popover never send a display command.
@@ -30,7 +30,7 @@ export function installSharedPicker(app){
    buttons=choices().map(choice=>{
     const b=io.document.createElement('button');b.type='button';b.className='shared-choice';b.dataset.id=choice.id;
     const preview=io.document.createElement('span');preview.className='shared-preview';preview.setAttribute('aria-hidden','true');
-    try{renderPreview(io.document,preview,validatePost(JSON.stringify(choice.board)));}catch{preview.textContent='プレビュー不可';b.disabled=true;}
+    try{renderPreview(io.document,preview,validateStoredBoard(choice.board));}catch{preview.textContent='プレビュー不可';b.disabled=true;}
     const badge=io.document.createElement('span');badge.className='shared-badge';badge.setAttribute('aria-hidden','true');badge.hidden=true;
     b.append(preview,badge);b.addEventListener('click',()=>app.navigateSharedHistory(choice.id));return b;
    });
@@ -47,7 +47,7 @@ export function installSharedPicker(app){
  app.navigateSharedHistory=async id=>{
   if(!online())return;
   const choice=choices().find(c=>c.id===id);if(!choice)return;
-  try{validatePost(JSON.stringify(choice.board));}catch{app.setStatus('共有図を確認できません');return;}
+  try{validateStoredBoard(choice.board);}catch{app.setStatus('共有図を確認できません');return;}
   const session=view.realtime;
   close();view.sharing=true;app.refreshSharedPicker();
   try{

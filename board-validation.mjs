@@ -19,5 +19,23 @@ export function validatePost(raw){
  try{board=validateBoard(s);}
  catch(e){throw Error(MESSAGES.find(([re])=>re.test(e.message))?.[1]??'不正な位置・サイズ・色・テキスト');}
  // Canonicalization preserves the historical v1 byte order and all v2 fields.
- return canonicalBoard(board);
+ const canonical=canonicalBoard(board);
+ // Sparse keyframes expand when canonicalized. Never submit a v2 payload
+ // that exceeds the existing input budget after this expansion.
+ if(canonical.schema===2&&JSON.stringify(canonical).length>200000)throw Error('JSONが大きすぎます（正規化後）');
+ return canonical;
+}
+
+
+// A confirmed journal board is not raw editor input. A compatible direct
+// API producer may have submitted larger canonical v2 JSON than the editor
+// input budget. Validate it through the common bounded schema and let the
+// viewer verify the canonical digest, rather than lose the saved board.
+export function validateStoredBoard(board){
+ return board?.schema===2?validateBoard(board):validatePost(JSON.stringify(board));
+}
+
+export function jsonForEditor(board){
+ const pretty=JSON.stringify(board,null,2);
+ return board.schema===2&&pretty.length>200000?JSON.stringify(board):pretty;
 }

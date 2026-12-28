@@ -3,7 +3,7 @@ import {createUnsentStore,installHeldInputViewer,includeLegacyRecovery} from './
 import {installSharedPicker} from './shared-picker.mjs';
 import {showHistoryArrows,hasLocalGutters} from './viewer-history.mjs';
 import {boardRoute,historyId} from './history-sync.mjs';
-import {validatePost} from './board-validation.mjs';
+import {validateStoredBoard,validatePost} from './board-validation.mjs';
 
 import {pendingLabel} from './journal-labels.mjs';
 const empty={schema:1,demo:true,objects:[]};
@@ -44,7 +44,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  }
  // Confirm both the journal metadata and the canonical payload, not merely ID.
  async function verifiedBoard(meta,raw){
-  const board=canon(raw);
+  const board=validateStoredBoard(raw);
   if(await historyId(board,env.crypto)!==meta.contentId)throw Error('図の内容を確認できません');
   return {...meta,board};
  }
