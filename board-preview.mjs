@@ -1,5 +1,17 @@
 import {boardDimensions} from './board-size.mjs';
+import {prepareBoard,renderBoard} from 'board-json';
 export function renderPreview(doc,holder,board){
+ if(board.schema===2){
+  const canvas=doc.createElement('canvas'),{width,height}=boardDimensions(board);
+  canvas.width=width;canvas.height=height;canvas.setAttribute('role','img');canvas.setAttribute('aria-label','ホワイトボードプレビュー');
+  canvas.style.aspectRatio=width+'/'+height;
+  holder.replaceChildren(canvas);
+  // Render only the new canvas: an older asynchronous decode cannot replace
+  // a more recent preview. Thumbnails and PPT deliberately show time zero.
+  return prepareBoard(board).then(scene=>renderBoard(canvas,scene,{width,height,pixelRatio:1,elapsedMs:0})).catch(()=>{
+   canvas.setAttribute('aria-label','プレビュー不可');
+  });
+ }
  const ns='http://www.w3.org/2000/svg',el=(tag,attrs)=>{const e=doc.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));return e;};
  const {width,height}=boardDimensions(board);
  const svg=el('svg',{viewBox:'0 0 '+width+' '+height,width,height,role:'img','aria-label':'ホワイトボードプレビュー'});

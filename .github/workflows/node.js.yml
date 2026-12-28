@@ -107,6 +107,52 @@ jobs:
         WHITEBOARD_WITNESS_GAS_CHECKOUT: ${{ github.workspace }}/.cit-witness-gas
         UNIFIED_PRODUCTION_FRONTEND_OUT: ${{ github.workspace }}/dist
       run: npm run test:unified-witness-cit
+    # Independent v2 cross-repository contract. Keep the old v1 CIT above.
+    - name: Checkout pinned v2 distributor (loopback only)
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/dotfiles
+        ref: 9d6b485513045ef4dceb92b23078c103a837a3c6
+        path: .cit-v2-distributor
+        sparse-checkout: |
+          .bin/whiteboard-unified-server.mjs
+          .bin/whiteboard-transport-contract.mjs
+          prototype/whiteboard/unified-journal.mjs
+          prototype/whiteboard/chunked-bootstrap.mjs
+          prototype/whiteboard/durable-writer.mjs
+          prototype/whiteboard/cutover-rehearsal-admission.mjs
+          prototype/whiteboard/production-witness.mjs
+          prototype/whiteboard/witnessed-writer.mjs
+          prototype/whiteboard/durable-witness-authority.mjs
+          prototype/whiteboard/normalize-board.mjs
+          prototype/whiteboard/vendor/board-json-1.0.1/shapes.mjs
+          prototype/whiteboard/vendor/board-json-1.0.1/animation.mjs
+          prototype/whiteboard/vendor/board-json-1.0.1/geometry.mjs
+          prototype/whiteboard/vendor/board-json-1.0.1/validation.mjs
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Checkout pinned v2 GAS (synthetic VM only)
+      uses: actions/checkout@v7
+      with:
+        repository: freddiefujiwara/whiteboard-gas
+        ref: a04dc0a5d071c0fa1bfb3faef58a6ab8bfed27e6
+        path: .cit-v2-gas
+        sparse-checkout: |
+          BoardJsonV2.js
+          Code.js
+          UnifiedJournal.js
+          UnifiedAdapter.js
+          JwtLibrary.js
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: Schema 2 Faceboard idle witnessed browser CIT
+      timeout-minutes: 3
+      env:
+        WHITEBOARD_SCHEMA_V2_CIT: '1'
+        WHITEBOARD_WITNESS_DOTFILES_CHECKOUT: ${{ github.workspace }}/.cit-v2-distributor
+        WHITEBOARD_WITNESS_GAS_CHECKOUT: ${{ github.workspace }}/.cit-v2-gas
+        UNIFIED_PRODUCTION_FRONTEND_OUT: ${{ github.workspace }}/dist
+      run: node --test --test-name-pattern='schema 2 Faceboard idle' e2e/unified-witness-browser-cit.mjs
     - name: Build staging variant into dist/staging
       env:
         BOARD_ENDPOINT: ${{ vars.BOARD_ENDPOINT_STAGING }}

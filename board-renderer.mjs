@@ -1,9 +1,9 @@
 // The viewer draws every figure through the Board JSON common renderer
 // (the pinned board-json npm package). Whiteboard only owns the stage around
 // it: sizing, the selectable HTML text layer, the image cache and hiding
-// the text that is being edited in place. Figures are always drawn at
-// time 0 (their static appearance); the viewer has no playback.
-import {validateBoard,prepareBoard,renderBoard,fitViewport,boardDimensions} from 'board-json';
+// the text that is being edited in place. Schema 2 animations play from
+// the moment a new figure is painted; static figures never schedule frames.
+import {validateBoard,prepareBoard,renderBoard,fitViewport,boardDimensions,evaluateAnimation} from 'board-json';
 
 const MAX_CACHED_IMAGES=24;
 // Keep the backing store inside the common renderer's limits on very large
@@ -25,10 +25,16 @@ function createTextLayer(document,layer){
    });
    layer.replaceChildren(...entries.map(({el})=>el));
   },
-  layout({scale,left,top}){
+  layout({scale,left,top},elapsedMs){
    for(const {el,o} of entries){
     el.style.left=`${left+o.x*scale}px`;el.style.top=`${top+o.y*scale}px`;
     el.style.width=`${o.w*scale}px`;el.style.fontSize=`${o.h*scale}px`;
+    if(o.animation){
+     const a=evaluateAnimation(o.animation,elapsedMs);
+     el.style.transformOrigin=`50% ${o.h*scale/2}px`;
+     el.style.transform=`translate(${a.translateX*scale}px,${a.translateY*scale}px) rotate(${a.rotation}deg) scale(${a.scaleX},${a.scaleY})`;
+     el.style.visibility=a.opacity===0?"hidden":"visible";
+    }
    }
   },
  };
@@ -44,6 +50,18 @@ export function createBoardRenderer(env,root,layer){
  let navigationLayout=()=>{};
  let editingId=null,resizeEditor=null;
  const imageElements=new Map();
+ let duration=0,elapsedMs=0,startedAt=null,frame=null;
+ const clock=env.window;
+ function stopAnimation(){
+  if(frame!==null){clock.cancelAnimationFrame(frame);frame=null;}
+ }
+ function animate(timestamp){
+  frame=null;startedAt??=timestamp;elapsedMs=Math.min(duration,Math.max(0,timestamp-startedAt));
+  render();
+ }
+ function schedule(){
+  if(duration>elapsedMs&&frame===null&&size.width>0&&size.height>0&&clock.requestAnimationFrame)frame=clock.requestAnimationFrame(animate);
+ }
 
  async function loadImage(src){
   if(!imageElements.has(src)){
@@ -56,7 +74,7 @@ export function createBoardRenderer(env,root,layer){
   return imageElements.get(src);
  }
 
- function layoutTextLayer(){textLayer.layout(view);resizeEditor?.();}
+ function layoutTextLayer(){textLayer.layout(view,elapsedMs);resizeEditor?.();}
  // The textarea draws only the active text. Leave it out of the canvas so
  // the transparent editor cannot double-print the old glyphs underneath.
  function visibleScene(){
@@ -67,9 +85,9 @@ export function createBoardRenderer(env,root,layer){
   // A hidden stage (login screen) has no size; draw on the next fit.
   if(size.width>0&&size.height>0){
    const pixelRatio=backingPixelRatio(size.width,size.height,env.window?.devicePixelRatio);
-   view=renderBoard(canvas,visibleScene(),{...size,pixelRatio,elapsedMs:0});
+   view=renderBoard(canvas,visibleScene(),{...size,pixelRatio,elapsedMs});
   }
-  layoutTextLayer();
+  layoutTextLayer();schedule();
  }
  function setTextEditing(id,resize=null){editingId=id;resizeEditor=resize;render();}
  function fit(){
@@ -91,11 +109,15 @@ export function createBoardRenderer(env,root,layer){
  function paint(_input,nextDimensions,prepared){
   // Supported orientations have distinct widths and fixed heights.
   const changed=dimensions.width!==nextDimensions.width;
+  stopAnimation();duration=0;elapsedMs=0;startedAt=null;
   dimensions=nextDimensions;scene=prepared;
+  for(const {animation:a} of prepared.board.objects){
+   if(a)duration=Math.max(duration,a.iterations==="infinite"?Infinity:a.durationMs*a.iterations);
+  }
   editingId=null;resizeEditor=null;
   textLayer.replace(prepared.board.objects);
   if(changed)fit();else render();
  }
 
- return {fit,layoutTextLayer,prepare,paint,setTextEditing,setNavigationLayout};
+ return {fit,layoutTextLayer,prepare,paint,setTextEditing,setNavigationLayout,stopAnimation};
 }

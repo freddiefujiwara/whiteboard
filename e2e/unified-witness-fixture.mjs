@@ -13,17 +13,21 @@ import {fileURLToPath} from 'node:url';
 // Exact merged dotfiles #76, aa14ad40b233ee563fddbf4d1532555677e4e2ca.
 const dotDirectory=process.env.WHITEBOARD_WITNESS_DOTFILES_CHECKOUT;
 assert.ok(dotDirectory&&path.isAbsolute(dotDirectory),'absolute witness distributor checkout required');
+const v2=process.env.WHITEBOARD_SCHEMA_V2_CIT==='1';
+const v2Pins=v2?JSON.parse(fs.readFileSync(new URL('./schema-v2-source-pins.json',import.meta.url))):null;
 const pins={".bin/whiteboard-server.mjs": "8b846824a485beade80d4d117ccb945eb4d3f1b092156832b5760e9f4f9b3fa4", ".bin/whiteboard-unified-server.mjs": "c5bb42a5533bbdade304c5f7a5212e0b7b6245e2468c883198d43c60b8ff93db", ".bin/whiteboard-transport-contract.mjs": "78bb8caa05acd560c700e367c76e38b1e12e0ec0803dc765ec3cb2b4346e2f1a", "prototype/whiteboard/unified-journal.mjs": "cfc799fb7cf13250103a98be8e745ee9e1f11abc87abeb02da8448ab34de14af", "prototype/whiteboard/chunked-bootstrap.mjs": "995a2c7bc5caa2062757961c0b4297d0181da7587d98e1890f344ca84446f1e1", "prototype/whiteboard/durable-writer.mjs": "232b00bca4ce2dad6574814b5457f078c49439edf74611f0478f32040c9aa1c4", "prototype/whiteboard/cutover-rehearsal-admission.mjs": "87d18c119021693faf71b867302b8647e50383b99e9cdf8a0293005ec9105b73", "prototype/whiteboard/production-witness.mjs": "c7a462de08699cb693a5966ea5f5c3d73292d553981444772ad2930899cbbdce", "prototype/whiteboard/witnessed-writer.mjs": "a219e8677ce41c9c20e27bf031814e054216062e1ba80d14a6b460a3f08dfb79", "prototype/whiteboard/durable-witness-authority.mjs": "32c427afe51b5d69c6afe57cd24a09f2493e23bb9b2658d2df1d92540c9036e5"};
-for(const [name,digest] of Object.entries(pins))assert.equal(createHash('sha256').update(fs.readFileSync(path.join(dotDirectory,name))).digest('hex'),digest,'unexpected witness distributor source; refuse to execute');
+for(const [name,digest] of Object.entries(v2?v2Pins.distributor:pins))assert.equal(createHash('sha256').update(fs.readFileSync(path.join(dotDirectory,name))).digest('hex'),digest,'unexpected witness distributor source; refuse to execute');
 const {createJournalModel,latestId}=await import(path.join(dotDirectory,'prototype/whiteboard/unified-journal.mjs'));
 const {cutoverDirectoryDigest}=await import(path.join(dotDirectory,'prototype/whiteboard/cutover-rehearsal-admission.mjs'));
 const {createWitnessClient,witnessKeyId}=await import(path.join(dotDirectory,'prototype/whiteboard/production-witness.mjs'));
 const {openSyntheticWitnessAuthority}=await import(path.join(dotDirectory,'prototype/whiteboard/durable-witness-authority.mjs'));
 
+const normalize=v2?(await import(path.join(dotDirectory,'prototype/whiteboard/normalize-board.mjs'))).normalize:(()=>{
 const source=fs.readFileSync(path.join(dotDirectory,'.bin/whiteboard-server.mjs'),'utf8');
 const start=source.indexOf('function validate(s)'),end=source.indexOf('\nconst clients',start);
 assert.ok(start>=0&&end>start);
-const normalize=b=>JSON.parse(JSON.stringify(vm.runInNewContext(source.slice(start,end)+'\nvalidate')(b)));
+return b=>JSON.parse(JSON.stringify(vm.runInNewContext(source.slice(start,end)+'\nvalidate')(b)));
+})();
 const model=createJournalModel(normalize);
 const serverFile=path.join(dotDirectory,'.bin/whiteboard-unified-server.mjs');
 const generation='a'.repeat(64),key='journal-internal-'.padEnd(48,'k'),viewToken='synthetic-view-'.padEnd(48,'v');
@@ -55,7 +59,7 @@ const hash=b=>createHash('sha256').update(JSON.stringify(b)).digest('hex');
 const gasDirectory=process.env.WHITEBOARD_WITNESS_GAS_CHECKOUT;
 assert.ok(gasDirectory&&path.isAbsolute(gasDirectory),'absolute witness GAS checkout required');
 const expectedSources={'Code.js':'0090213a023a99e8051d4cd1c1b0c448ae50ba2040d57ec8ebf7cc75a85cffc0','UnifiedJournal.js':'4b24d476fc6e3492fc79e4d2bb7c41f2a2c83b60d54cf3a4fdf738f5a75aedb1','UnifiedAdapter.js':'b9a390be01aaaa2afeeff4ef0591821b36958cf0a17ac9d7ffa59ad2dc7583d7','JwtLibrary.js':'80ec32b73496d51270251f8d108d970b985200747d77a055218b76a19f75d71b'};
-const sources=Object.entries(expectedSources).map(([name,digest])=>{
+const sources=Object.entries(v2?v2Pins.gas:expectedSources).map(([name,digest])=>{
  const bytes=fs.readFileSync(path.join(gasDirectory,name));
  assert.equal(createHash('sha256').update(bytes).digest('hex'),digest,'unexpected GAS source; refuse to execute');
  return {name,source:bytes.toString('utf8')};

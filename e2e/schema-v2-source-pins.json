@@ -1,0 +1,25 @@
+{
+  "distributor": {
+    ".bin/whiteboard-unified-server.mjs": "e5493e7196f6dd7ea8f4867fde343fe15b7853c424eaefe9e4f24d3e976caede",
+    ".bin/whiteboard-transport-contract.mjs": "aba4c51c48f39548abf0ef7842551b8e5067cfff8690aff4ea35d16e1fe7bed1",
+    "prototype/whiteboard/unified-journal.mjs": "cfc799fb7cf13250103a98be8e745ee9e1f11abc87abeb02da8448ab34de14af",
+    "prototype/whiteboard/chunked-bootstrap.mjs": "e790acb60903f030827ad20208bbd3c2ec0f2320bcb0a56fb6a775e460b2de70",
+    "prototype/whiteboard/durable-writer.mjs": "aa719b24f825107d1c7f900055093d8f9c68ef2c201ab44a78a933ec9ee4b799",
+    "prototype/whiteboard/cutover-rehearsal-admission.mjs": "ac8bf2f7bc446bab9451289ca11347ebd08ad8dafa7396731c03989b350b695a",
+    "prototype/whiteboard/production-witness.mjs": "c7a462de08699cb693a5966ea5f5c3d73292d553981444772ad2930899cbbdce",
+    "prototype/whiteboard/witnessed-writer.mjs": "a219e8677ce41c9c20e27bf031814e054216062e1ba80d14a6b460a3f08dfb79",
+    "prototype/whiteboard/durable-witness-authority.mjs": "32c427afe51b5d69c6afe57cd24a09f2493e23bb9b2658d2df1d92540c9036e5",
+    "prototype/whiteboard/normalize-board.mjs": "880031792ecd80aa1fb49ae82decc8d9a94614c5013d118f41eba35d53baecf4",
+    "prototype/whiteboard/vendor/board-json-1.0.1/shapes.mjs": "12b4c2fa41d6c819474a8607fc0a7717022c1ad88aa7e608bf2196eb4869bdc7",
+    "prototype/whiteboard/vendor/board-json-1.0.1/animation.mjs": "f76c0e389c72b42f57ae9f7ba0c07a420a2600c391e3bdb36633b659e1d67dc6",
+    "prototype/whiteboard/vendor/board-json-1.0.1/geometry.mjs": "8b78824665de3fffc84391719a9f9ea8bfd496d76646ee521ab7436121481805",
+    "prototype/whiteboard/vendor/board-json-1.0.1/validation.mjs": "74351b420bca4be1b15e68caea784e937950364b30fbb7ba77cdc348511f92c0"
+  },
+  "gas": {
+    "BoardJsonV2.js": "2c792b8e2b14f7e8ac13827bcd9f1a9a69c6538d6fd356f8f253fb740c1e139d",
+    "Code.js": "c81ace370c4eb02ffeaf2a0228a0c8885f2b846f54bfc1d2b7e4f3514772f0d8",
+    "UnifiedJournal.js": "c80c66fe7db0de812dcafedd4e10ae9a646b5da28b249c933fe2c105ad409a34",
+    "UnifiedAdapter.js": "077e99e54fc9aaccf6552f697282ecfa346c9483f0100134439e358a396de00c",
+    "JwtLibrary.js": "80ec32b73496d51270251f8d108d970b985200747d77a055218b76a19f75d71b"
+  }
+}

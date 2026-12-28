@@ -1,4 +1,4 @@
-import {validatePost} from './board-validation.mjs';
+import {validatePost,validateStoredBoard,jsonForEditor} from './board-validation.mjs';
 import {createScreenSession,isLoggedIn,watchBuildVersion} from './session.mjs';
 import {createGoogleLogin} from './screen-login.mjs';
 import {isHistoryId} from './history-sync.mjs';
@@ -34,10 +34,10 @@ export function createPostApp(env){
   status.textContent='図を読み込み中…';
   try{
    const entry=await journal.history(editId);requireCurrent(started,startedEpoch);
-   const found=validatePost(JSON.stringify(entry.board));
+   const found=validateStoredBoard(entry.board);
    editContentId=entry.contentId;editVersion=entry.version;
-   input.value=JSON.stringify(found,null,2);savedInput=input.value;validate();
-   status.textContent='編集中：同じURLで履歴を保存できます';
+   input.value=jsonForEditor(found);savedInput=input.value;validate();
+   if(board)status.textContent='編集中：同じURLで履歴を保存できます';
   }catch{if(isCurrent(started,startedEpoch))status.textContent='図を取得できません';}
   finally{if(isCurrent(started,startedEpoch)){loadingEdit=false;refresh();}}
  };

@@ -436,3 +436,96 @@ test('witnessed edit remains authoritative across reload while delayed GAS proje
   assert.equal(h.byId(id).board.objects[0].text,'配信済み下書き');assert.equal(await firstText(a),'配信済み下書き');
  }finally{h.f.gas.state.projectionUnavailable=false;}
 });
+
+// The old fixed v1 source CIT remains intact. This separate opt-in run uses
+// pinned schema-2 server/GAS sources with the same synthetic witness harness.
+if(process.env.WHITEBOARD_SCHEMA_V2_CIT==='1')test('schema 2 Faceboard idle: actual post, live blink, stable edit, reload, PPT and outage replay',{timeout:90000},async t=>{
+ const h=await parity(t);
+ const {p:a,c}=await h.screen();
+ const {p:b}=await h.screen(phone);
+ const p=await c.newPage();await p.goto(h.base+'post/');
+ await publish(p,'v1 original');await text(a,'v1 original');const oldId=currentId(a);
+ await h.settled();const old=structuredClone(h.byId(oldId));
+ const scene=JSON.parse(await readFile(new URL('../test/fixtures/faceboard-idle-1.0.5.json',import.meta.url),'utf8'));
+ const digest=await historyId(scene);
+ assert.equal(digest,'aeeb05072d863f6663a522b940a871b7a87045a3d24e8e61fdde631933ccacdc');
+ await p.locator('#json').fill(JSON.stringify(scene));await p.locator('#preview canvas').waitFor();
+ await p.waitForFunction(()=>{const c=document.querySelector('#preview canvas');return c.getContext('2d').getImageData(538,240,1,1).data[0]===70;});
+ await p.locator('#post-button').click();await h.save(p);
+ await a.locator('#wb-text-state').filter({hasText:'待機中'}).waitFor();
+ await b.locator('#wb-text-state').filter({hasText:'待機中'}).waitFor();
+ const id=currentId(a);assert.notEqual(id,oldId);assert.equal(currentId(b),id);
+ await h.settled();
+ assert.deepEqual(h.byId(oldId),old);
+ assert.equal(h.byId(id).contentId,digest);
+ const canonical=h.byId(id).board;
+ assert.equal(canonical.schema,2);assert.ok(canonical.objects.some(o=>o.type==='polygon'));assert.ok(canonical.objects.find(o=>o.id==='left-eye').animation);
+ assert.equal(h.f.gas.gas.post('journal_read').confirmed.state.records.find(r=>r.id===id).contentId,digest);
+ // Read a real pixel near the upper edge of the left eye. This dark pixel
+ // becomes light when the actual authored 5400ms blink reaches its minimum.
+ const eye=light=>a.waitForFunction(light=>{
+   const c=document.querySelector('#board'),scale=Math.min(c.width/1200,c.height/675),x=(c.width-1200*scale)/2+538*scale,y=(c.height-675*scale)/2+240*scale;
+   const [r,g,b]=c.getContext('2d').getImageData(Math.round(x),Math.round(y),1,1).data;return light?r>200:r<100&&g<120&&b<140;
+ },light,{timeout:9000});
+ await eye(false);await eye(true);await eye(false);
+ await a.setViewportSize({width:1010,height:740});await eye(false);
+ await p.goto(h.base+'post/'+id);await p.locator('#save-history').waitFor({state:'visible'});
+ const loaded=JSON.parse(await p.locator('#json').inputValue());assert.deepEqual(loaded,canonical);
+ loaded.objects.find(o=>o.id==='state').text='修正済み';
+ await p.locator('#json').fill(JSON.stringify(loaded));await p.locator('#save-history').click();await h.save(p);
+ await a.locator('#wb-text-state').filter({hasText:'修正済み'}).waitFor();
+ await b.locator('#wb-text-state').filter({hasText:'修正済み'}).waitFor();
+ assert.equal(currentId(a),id);await h.settled();
+ assert.equal(h.byId(id).contentId,await historyId(loaded));
+ assert.deepEqual(h.byId(id).board.objects.find(o=>o.id==='left-eye').animation,canonical.objects.find(o=>o.id==='left-eye').animation);
+ await a.reload();await a.locator('#wb-text-state').filter({hasText:'修正済み'}).waitFor();
+ const download=a.waitForEvent('download');await a.locator('#pptx-save').click();assert.equal((await download).suggestedFilename(),id+'.pptx');
+ // During an outage, schema2 is queued in the real GAS adapter; both live
+ // screens retain the confirmed figure until the witnessed replay succeeds.
+ const beforeRecovery=h.head().state.seq;
+ await h.f.stop();
+ await p.locator('#json').fill(JSON.stringify(scene));await p.locator('#post-button').click();
+ await h.status(p,'GAS受理・本反映待ち');assert.equal(h.f.gas.gas.post('journal_read').pendingCount,1);
+ assert.equal(await a.locator('#wb-text-state').textContent(),'修正済み');
+ h.f.launch({bootstrap:false});await h.f.ready();
+ // A settled old head is not proof the queued operation was replayed.
+ await eventually(()=>{
+  const remote=h.f.gas.gas.post('journal_read'),local=h.head();
+  return local.state.seq===beforeRecovery+1&&remote.confirmed.state.seq===beforeRecovery+1&&
+   remote.pendingCount===0&&remote.confirmed.digest===local.digest&&
+   h.f.readDisk().ackedSeq===beforeRecovery+1&&h.f.witness().rows===beforeRecovery+1;
+ },'exact v2 queued operation witnessed and projected',15000);
+ assert.equal(h.f.gas.gas.post('journal_read').pendingCount,0);
+ await b.locator('#wb-text-state').filter({hasText:'待機中'}).waitFor();
+ // Reloaded individual URLs stay pinned to their existing record.
+ await a.goto(h.base);await a.locator('#wb-text-state').filter({hasText:'待機中'}).waitFor();
+ assert.equal(h.rows().at(-1).contentId,digest);assert.deepEqual(h.byId(oldId),old);
+
+ // One finite two-cycle board exercises all transform fields and exact
+ // image switches through the real parser, renderer and persisted record.
+ const blue='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC',green='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC';
+ const full={schema:2,demo:true,objects:[
+   {id:'marker',type:'text',text:'全機能確認',x:20,y:20,w:200,h:20},
+   {id:'image',type:'image',x:100,y:100,w:80,h:80,src:blue,animation:{durationMs:1500,iterations:2,keyframes:[{t:0},{t:1000,src:green},{t:1500}]}},
+   {id:'shape',type:'rect',x:400,y:200,w:100,h:40,color:'#ff0000',animation:{durationMs:1500,iterations:2,keyframes:[{t:0},{t:1000,translateX:100,translateY:80,scaleX:2,scaleY:0.5,rotation:90,opacity:0.5},{t:1500}]}}
+ ]};
+ await p.goto(h.base+'post/');await p.locator('#json').fill(JSON.stringify(full));await p.locator('#post-button').click();await h.save(p);
+ await a.locator('#wb-text-marker').waitFor();
+ await h.settled();
+ const content=await historyId(full);assert.equal(h.rows().at(-1).contentId,content);
+ assert.equal(h.f.gas.gas.post('journal_read').confirmed.state.records.at(-1).contentId,content);
+ function pixel(x,y,expected){return a.waitForFunction(({x,y,expected})=>{
+  const c=document.querySelector('#board'),s=Math.min(c.width/1200,c.height/675);
+  const p=c.getContext('2d').getImageData(Math.round((c.width-1200*s)/2+x*s),Math.round((c.height-675*s)/2+y*s),1,1).data;
+  return expected.every((v,i)=>Math.abs(p[i]-v)<4);
+ },{x,y,expected},{timeout:10000});}
+ await pixel(140,140,[0,0,255]);
+ await pixel(140,140,[0,255,0]);
+ await pixel(140,140,[0,0,255]);
+ await pixel(140,140,[0,255,0]);
+ await pixel(550,240,[255,127,127]); // rotated, scaled, translated, half opacity
+ await pixel(590,300,[255,255,255]); // rotated shape is narrow horizontally
+ await pixel(450,220,[255,255,255]); // original placement is empty
+ await a.waitForTimeout(1700); // beyond the final cycle: both values hold
+ await pixel(140,140,[0,255,0]);await pixel(550,240,[255,127,127]);
+});
