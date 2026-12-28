@@ -25,10 +25,15 @@ for(const page of pages){
   const {outputFiles:[bundle]}=await build({entryPoints:[page.entry],outfile:out+'/'+page.dir+'app.js',bundle:true,minify:true,platform:'browser',format:'iife',target:'es2022',write:false});
   page.bundle=bundle.contents;
 }
+// The PowerPoint library is most of the viewer bundle, so it ships as its own
+// file and is fetched only when the PPT button is pressed.
+const {outputFiles:[pptxLib]}=await build({entryPoints:['pptx-lib.entry.mjs'],outfile:out+'/pptx-lib.js',bundle:true,minify:true,platform:'browser',format:'iife',target:'es2022',write:false});
+const pptxBundle=pptxLib.contents;
 const hash=createHash('sha256');
 for(const page of pages)hash.update(page.template);
 hash.update(config);
 for(const page of pages)hash.update(page.bundle);
+hash.update(pptxBundle);
 const version=hash.digest('hex').slice(0,20);
 await Promise.all([
   ...pages.flatMap(page=>[
@@ -36,5 +41,6 @@ await Promise.all([
     writeFile(out+'/'+page.dir+'index.html',page.template.replaceAll('__WHITEBOARD_BUILD__',version)),
   ]),
   writeFile(out+'/config.js',config),
+  writeFile(out+'/pptx-lib.js',pptxBundle),
   writeFile(out+'/404.html',await readFile('404.html','utf8')),
 ]);

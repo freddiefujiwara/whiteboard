@@ -28,6 +28,9 @@ const {outputFiles:[postBundle]}=await build({entryPoints:['post.mjs'],bundle:tr
 const postHtml=await readFile('post.html','utf8');
 const magicHtml=await readFile('magic.html','utf8');
 const {outputFiles:[magicBundle]}=await build({entryPoints:['magic.mjs'],bundle:true,platform:'browser',format:'iife',target:'es2022',write:false});
+// The PowerPoint library is a separate bundle now; the viewer fetches it only
+// when the PPT button is pressed.
+const {outputFiles:[pptxBundle]}=await build({entryPoints:['pptx-lib.entry.mjs'],bundle:true,platform:'browser',format:'iife',target:'es2022',write:false});
 
 const token='synthetic-journal-view-credential-only'.padEnd(64,'v');
 const generation='a'.repeat(64),scope='c'.repeat(64);
@@ -106,6 +109,11 @@ const server=createServer((req,res)=>{
   if (['/config.js','/whiteboard/config.js'].includes(url.pathname)) {
     res.setHeader('content-type', 'text/javascript');
     res.end(`window.BOARD_ENDPOINT='http://127.0.0.1:${server.address().port}/gas';window.GOOGLE_CLIENT_ID='dummy-client-id';`);
+    return;
+  }
+  if (['/pptx-lib.js','/whiteboard/pptx-lib.js'].includes(url.pathname)) {
+    res.setHeader('content-type', 'text/javascript');
+    res.end(pptxBundle.contents);
     return;
   }
   if (url.pathname.endsWith('/app.js')) {

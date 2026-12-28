@@ -45,3 +45,18 @@ test('build defaults to dist',async()=>{
  await run(process.execPath,['build.mjs'],{env});
  assert.match(await readFile('dist/config.js','utf8'),/DUMMY/);
 });
+test('the viewer bundle stays small and the PowerPoint library ships as its own file',async()=>{
+ const {gzipSync}=await import('node:zlib');
+ const out=await outDir();
+ await build({OUT_DIR:out,BOARD_ENDPOINT:dummy,GOOGLE_CLIENT_ID:'dummy-client'});
+ const app=await readFile(join(out,'app.js'));
+ const pptx=await readFile(join(out,'pptx-lib.js'));
+ // pptxgenjs used to be 85% of app.js (442 KB raw / 152 KB gzip); it now
+ // loads only when the PPT button is pressed.
+ assert.ok(gzipSync(app).length<60*1024,`app.js gzip ${gzipSync(app).length}`);
+ assert.ok(app.length<150*1024,`app.js raw ${app.length}`);
+ assert.ok(pptx.length>300*1024,`pptx-lib.js raw ${pptx.length}`);
+ assert.ok(gzipSync(pptx).length>100*1024,`pptx-lib.js gzip ${gzipSync(pptx).length}`);
+ for(const page of ['index.html','post/index.html','magic/index.html'])
+  assert.doesNotMatch(await readFile(join(out,page),'utf8'),/accounts\.google\.com/,`${page} loads the Google library up front`);
+});

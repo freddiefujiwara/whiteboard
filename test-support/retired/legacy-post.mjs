@@ -102,7 +102,7 @@ export function createPostApp(env){
  const authenticate=body=>shared.authenticate({credential:body.credential,token:body.token});
  const startLogin=createGoogleLogin({
   getGoogle:()=>w.google,clientId:()=>w.GOOGLE_CLIENT_ID,button:()=>login,
-  callback:resp=>authenticate({action:'auth',credential:resp.credential}),setTimeout,
+  callback:resp=>authenticate({action:'auth',credential:resp.credential}),setTimeout,document:d,
   canStart:()=>gateway&&w.GOOGLE_CLIENT_ID,
   onBlocked:()=>{status.textContent='認証未設定';},
   onStart:()=>{login.hidden=false;},

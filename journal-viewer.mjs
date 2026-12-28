@@ -1,4 +1,4 @@
-import {productionJournal} from './transport-mode.mjs';
+import {productionJournal,confirmTransportAuthority} from './transport-mode.mjs';
 import {createUnsentStore,installHeldInputViewer,includeLegacyRecovery} from './unsent-input.mjs';
 import {installSharedPicker} from './shared-picker.mjs';
 import {showHistoryArrows,hasLocalGutters} from './viewer-history.mjs';
@@ -9,7 +9,7 @@ import {pendingLabel} from './journal-labels.mjs';
 const empty={schema:1,demo:true,objects:[]};
 const canon=b=>validatePost(JSON.stringify(b));
 
-export function installJournalViewer(app,session,verified,{makeClient=productionJournal,legacyDrafts=false,legacyEntries=[]}={}){
+export function installJournalViewer(app,session,verified,{makeClient=productionJournal,legacyDrafts=false,legacyEntries=[],confirmAuthority=confirmTransportAuthority}={}){
  const {env,io,ui,view,address,renderer}=app;
  const life=new AbortController(),active=()=>!life.signal.aborted;
  const safeEnv={...env,fetch:(url,o)=>{
@@ -20,6 +20,9 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  let busy=false,editing=null,refreshing=false,refreshCancel=null,queued=false,source=null,timer=null,clickTimer=null;
  let pending=null,cache=new Map(),thumbCancel=null,healthy=false,sceneEpoch=0;
  const canWrite=!legacyDrafts&&typeof (env.navigator??io.window.navigator)?.locks?.request==='function';
+ // Writes stay closed until the GAS authority confirms the distributor answer.
+ let writeBlock=verified.confirmed===false?'通信方式を確認中：閲覧のみ':null;
+ const writable=()=>canWrite&&!writeBlock;
  const status=text=>{if(active())ui.status.textContent=text;};
  app.setStatus=status;
  const network=()=>active()&&healthy&&view.linked&&(env.navigator??io.window.navigator)?.onLine!==false;
@@ -31,10 +34,10 @@ export function installJournalViewer(app,session,verified,{makeClient=production
   if(!active())return;
   view.deleting=busy||Boolean(editing);view.errors=(!healthy||head?.blocked)?1:0;view.fallbackPreview=head?.source==='gas'?'confirmed-gas':null;
   view.rev=head?String(head.seq):'';
-  ui.deleteButton.disabled=!canWrite||!network()||!current||busy||Boolean(editing)||Boolean(pending);ui.editLink.hidden=!current;
+  ui.deleteButton.disabled=!writable()||!network()||!current||busy||Boolean(editing)||Boolean(pending);ui.editLink.hidden=!current;
   ui.pptxSave.disabled=!current;ui.prev.disabled=busy||Boolean(editing);ui.next.disabled=ui.prev.disabled;
   if(!busy&&!editing)showHistoryArrows(ui.prev,ui.next,view.entries,view.index);
-  ui.textSync.hidden=!pending&&canWrite&&!heldRefresh();ui.textStatus.textContent=legacyDrafts?'旧方式の下書き保留：閲覧のみ':!canWrite?'端末の排他制御非対応：閲覧のみ':pending?pendingLabel(pending.status)+(pending.reason?'：'+pending.reason:''):'';
+  ui.textSync.hidden=!pending&&!writeBlock&&canWrite&&!heldRefresh();ui.textStatus.textContent=legacyDrafts?'旧方式の下書き保留：閲覧のみ':!canWrite?'端末の排他制御非対応：閲覧のみ':writeBlock??(pending?pendingLabel(pending.status)+(pending.reason?'：'+pending.reason:''):'');
   ui.textDiscard.hidden=true;ui.textRestore.hidden=true;
   if(ui.journalRetry){ui.journalRetry.hidden=!pending;ui.journalRetry.disabled=!network()||busy||Boolean(editing)||!retryable();}
   app.refreshSharedPicker?.();
@@ -151,7 +154,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  ui.next.addEventListener('click',()=>app.navigateHistory(-1));
  io.window.addEventListener('popstate',app.openSnapshot);
  async function deleteEntry(entry){
-  if(!canWrite||!network()||!head||pending||busy)throw Error('下書きの同期を確認してください');
+  if(!writable()||!network()||!head||pending||busy)throw Error('下書きの同期を確認してください');
   const op=client.prepare('delete',{id:entry.id,expectedVersion:entry.version});
   busy=true;controls();
   try{pending=await client.submit(op);}
@@ -159,7 +162,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
   await refresh();
  }
  async function retry(){
-  if(!canWrite||!network()||busy||editing||!retryable())return;
+  if(!writable()||!network()||busy||editing||!retryable())return;
   busy=true;controls();
   try{pending=await client.retry();}
   finally{busy=false;pending=client.status().pending;controls();}
@@ -169,7 +172,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  ui.deleteButton.addEventListener('click',()=>{
   const base=current;
   return run(async()=>{
-   if(!base||current?.id!==base.id||current.version!==base.version||!canWrite||pending||editing||busy||!network())return;
+   if(!base||current?.id!==base.id||current.version!==base.version||!writable()||pending||editing||busy||!network())return;
    if(!io.window.confirm('表示中の図を共有履歴から削除しますか？'))return;
    await deleteEntry(base);
   });
@@ -186,7 +189,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
   try{
    unsent.save({id:draft.entry.id,contentId:draft.entry.contentId,recordVersion:draft.entry.version,seq:draft.seq,digest:draft.digest,objectId:draft.object.id,text:value});
    const board=canon({...draft.entry.board,objects:draft.entry.board.objects.map(o=>o.id===draft.object.id?{...o,text:value}:o)});
-   if(!canWrite||!network()||busy||pending)throw Error('現在は保存できません');
+   if(!writable()||!network()||busy||pending)throw Error('現在は保存できません');
    // The editor remains in place until the operation has a durable local record.
    const base=client.status().head;if(base?.seq!==draft.seq||base.digest!==draft.digest)throw Error('図の状態が更新されました。下書きは保留します');
    const op=client.prepare('edit',{id:draft.entry.id,expectedVersion:draft.entry.version,board});
@@ -201,7 +204,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
   }
  }
  function openEditor(event){
-  if(!active()||!canWrite||!network()||busy||pending||editing||!current)return;
+  if(!active()||!writable()||!network()||busy||pending||editing||!current)return;
   const selection=io.window.getSelection?.();if(selection&&!selection.isCollapsed)return;
   const target=event.target,object=current.board.objects.find(o=>o.type==='text'&&target.id==='wb-text-'+o.id);if(!object)return;
   cancelRead();const input=io.document.createElement('textarea');input.className='wb-inline-input';input.value=object.text;input.maxLength=200;input.style.color=object.color;input.setAttribute('aria-label','文字を編集');
@@ -225,7 +228,7 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  ui.textLayer.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.id?.startsWith('wb-text-')){e.preventDefault();openEditor(e);}});
  function poll(){
   if(!active()||queued||io.document.hidden||editing||busy)return;
-  queued=true;void app.enqueue(async()=>{if(!active())return;pending=client.status().pending;if(canWrite&&network()&&(pending?.status==='local'||pending?.status==='pending'))await retry();else await refresh();}).catch(e=>status('未確認：'+e.message)).finally(()=>{queued=false;});
+  queued=true;void app.enqueue(async()=>{if(!active())return;pending=client.status().pending;if(writable()&&network()&&(pending?.status==='local'||pending?.status==='pending'))await retry();else await refresh();}).catch(e=>status('未確認：'+e.message)).finally(()=>{queued=false;});
  }
  app.connectSse=()=>{
   if(!active()||source)return;
@@ -239,6 +242,15 @@ export function installJournalViewer(app,session,verified,{makeClient=production
  io.window.addEventListener('online',poll);
  io.document.addEventListener('visibilitychange',poll);
  controls();
+ // The figure is already readable; ask the GAS authority to confirm the
+ // distributor answer, and open writes only when it agrees.
+ if(verified.confirmed===false)void (async()=>{
+  try{
+   await confirmAuthority(safeEnv,session,verified,life.signal);
+   if(!active())return;
+   writeBlock=null;controls();
+  }catch(e){if(!active())return;writeBlock='通信方式を確認できません：閲覧のみ';status(writeBlock);controls();}
+ })();
  void app.enqueue(async()=>{await refresh(null,true);if(active()){app.connectSse();timer=io.setInterval(poll,4000);}});
  return dispose;
 }

@@ -26,7 +26,7 @@ export function installSession(app){
  const startLogin=createGoogleLogin({
   getGoogle:()=>env.google,clientId:()=>io.window.GOOGLE_CLIENT_ID,
   button:()=>io.document.getElementById('gbtn'),callback:app.onCredential,
-  setTimeout:io.setTimeout,prompt:true,
+  setTimeout:io.setTimeout,prompt:true,document:io.document,
   onStart:()=>{ui.login.hidden=false;app.setStatus('ログイン');},
  });
  app.startLogin=startLogin;
@@ -100,7 +100,7 @@ export function installBannerActions(app){
   if(!board){app.setStatus('図がありません');return;}
   // Use the displayed board's URL ID, never the address bar's query or fragment.
   const id=view.currentArchiveId??await historyId(board,env.crypto).catch(()=>null);
-  try{await env.saveBoardAsPptx(board,env.PptxGenJS,id?`${id}.pptx`:undefined);app.setStatus('保存しました');}
+  try{app.setStatus('PPT準備中');const PptxGenJS=await env.loadPptxLib();await env.saveBoardAsPptx(board,PptxGenJS,id?`${id}.pptx`:undefined);app.setStatus('保存しました');}
   catch{app.setStatus('保存失敗');}
  });
 }
