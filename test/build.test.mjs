@@ -60,3 +60,12 @@ test('the viewer bundle stays small and the PowerPoint library ships as its own 
  for(const page of ['index.html','post/index.html','magic/index.html'])
   assert.doesNotMatch(await readFile(join(out,page),'utf8'),/accounts\.google\.com/,`${page} loads the Google library up front`);
 });
+test('the held-input textarea stays hidden while the sync strip is shown',async()=>{
+ // The strip is visible while the transport confirmation is pending, and the
+ // textarea carries an inline display:block, so its [hidden] rule must win.
+ const out=await outDir();
+ await build({OUT_DIR:out,BOARD_ENDPOINT:dummy,GOOGLE_CLIENT_ID:'dummy-client'});
+ const html=await readFile(join(out,'index.html'),'utf8');
+ assert.match(html,/#journal-held-output\[hidden\]\{display:none!important\}/);
+});
+
