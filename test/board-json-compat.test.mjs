@@ -63,14 +63,14 @@ test('stricter in the common library (Whiteboard viewer currently accepts these)
   rejects(v1(obj({type: 'rect'}), obj({type: 'rect'})), /Duplicate/);
 });
 
-test('schema 2 is accepted by the library and by PPT export, but Whiteboard posting stays v1', () => {
+test('schema 2 is accepted by the library and by PPT export, and by Whiteboard posting', () => {
   assert.deepEqual([...SUPPORTED_SCHEMAS], [1, 2]);
   const board = {schema: 2, demo: true, objects: [obj({id: 'e', type: 'ellipse'})]};
   assert.equal(validateBoard(board).objects[0].type, 'ellipse');
   const calls = [];
   addBoardSlide({addSlide: () => ({addShape: (...a) => calls.push(a)}), shapes: {OVAL: 'ellipse'}}, board);
   assert.equal(calls[0][0], 'ellipse');
-  assert.throws(() => validatePost(JSON.stringify(board)), /v1/);
+  assert.deepEqual(validatePost(JSON.stringify(board)),validateBoard(board));
 });
 
 test('schema 2 element animation is registered in the pinned library (1.0.1)', () => {
@@ -101,4 +101,19 @@ test('posting validates with the common library and keeps the v1 canonical form 
   ];
   for (const [board, re] of cases) assert.throws(() => validatePost(JSON.stringify(board)), re);
   assert.throws(() => validatePost('x'.repeat(200001)), /大きすぎ/);
+});
+
+test('Faceboard idle screen is preserved by v2 history IDs and editing',async()=>{
+ const {historyId}=await import('../history-sync.mjs');
+ const fixture=JSON.parse(readFileSync(new URL('./fixtures/faceboard-idle-1.0.5.json',import.meta.url)));
+ const canon=validateBoard(fixture);
+ assert.deepEqual(validatePost(JSON.stringify(fixture)),canon);
+ assert.deepEqual(canonicalBoard(fixture),canon);
+ assert.deepEqual(canonicalBoard(fixture,fixture.objects),canon);
+ assert.equal(await historyId(fixture),await historyId(canon));
+ assert.equal(await historyId(canon),'aeeb05072d863f6663a522b940a871b7a87045a3d24e8e61fdde631933ccacdc');
+ const edit={...canon,objects:canon.objects.map(o=>o.id==='state'?{...o,text:'編集中'}:o)};
+ assert.notEqual(await historyId(edit),await historyId(canon));
+ assert.deepEqual(validatePost(JSON.stringify(edit)).objects.find(o=>o.id==='left-eye').animation,canon.objects.find(o=>o.id==='left-eye').animation);
+ assert.deepEqual(canonicalBoard(repoBoard,[]).objects,[]);
 });

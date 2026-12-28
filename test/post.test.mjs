@@ -478,3 +478,17 @@ test('unified-only normal post supports Google sign-in, failure, query ID, exact
  c.f.els.json.value=JSON.stringify(board);poster.validate();for(let i=0;i<50&&c.f.els['post-button'].disabled;i++)await new Promise(r=>setTimeout(r,10));
  await c.f.els['post-button'].listeners.click();assert.match(c.f.els.status.textContent,/投稿結果を確認できません/);assert.ok([...c.f.store.keys()].some(k=>k.startsWith('wb-unified:')));
 });
+
+test('v2 preview uses the common Canvas renderer at time zero, and catches decode/render errors',async()=>{
+ const {e}=env(),holder=e.document.getElementById('preview');
+ const calls=[];
+ e.document.createElement=()=>({style:{},setAttribute(k,v){this[k]=v;},getContext(){
+  return new Proxy({},{get(_target,key){return (...args)=>{calls.push([key,...args]);};}});
+ }});
+ const v2={schema:2,demo:true,objects:[{id:'a',type:'ellipse',x:1,y:2,w:30,h:20,color:'#abcdef',animation:{durationMs:100,keyframes:[{t:0,translateX:5},{t:100,translateX:50}]}}]};
+ await renderPreview(e.document,holder,v2);
+ assert.equal(holder.children[0].width,1200);assert.ok(calls.some(x=>x[0]==='ellipse'));
+ assert.deepEqual(calls.find(x=>x[0]==='translate'),['translate',21,12]);
+ e.document.createElement=()=>({style:{},setAttribute(k,v){this[k]=v;},getContext(){return null;}});
+ await renderPreview(e.document,holder,v2);assert.equal(holder.children[0]['aria-label'],'プレビュー不可');
+});

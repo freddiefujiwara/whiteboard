@@ -21,7 +21,7 @@ GASのスクリプトプロパティと権限のある呼び出し側だけで�
   画面の縦横にかかわらず全体を等倍拡縮して中央に表示します。
   資料の向きは自動回転せず、PowerPointも同じ向きで保存します。
   PowerPointのファイル名は表示中の図の個別URLにあるIDを使った `<id>.pptx` です。IDを算出できないときは `whiteboard.pptx` になります。
-   投稿は `schema:1` の `rect/text/line/image` に対応します。
+   投稿は `schema:1` の `rect/text/line/image` と、`schema:2` の追加図形（ellipse/polygon）・要素アニメーションに対応します。表示画面はアニメーションを再生し、PPTとプレビューは時刻0を出力します。
   表示・投稿・PowerPoint保存は同じ共通ライブラリの `validateBoard` で検証し、
   表示とPowerPointは常に時刻0（アニメーションの静止状態）を使います。
   共通ライブラリが受け付ける schema 2（ellipse/polygon・アニメーション）も表示とPowerPoint保存はできますが、
@@ -102,3 +102,19 @@ WHITEBOARD_WITNESS_DOTFILES_CHECKOUT=/path/to/dotfiles WHITEBOARD_WITNESS_GAS_CH
 ## 実環境への変更
 
 CIのloopback試験は独立した合成データと固定ソースで実行され、本番・共有ステージングへの書込を行いません。実ステージングの試験も読み取り専用です。本番の統一履歴運用は別途確認済みの世代・配信/GAS認証設定・運用手順に従います。
+
+
+### Schema 2 rollout
+
+Before deploying this frontend, deploy the schema 2 validators to the GAS
+adapter and unified distributor together while writes are fenced, verify their
+existing v1 history digests and the common schema 2 digest, then restore writes
+and deploy this frontend last. Do not roll a backend or frontend back to a v1-only
+reader after accepting schema 2 records. No changes to the existing v1 canonical
+shape, generation, operation IDs, CAS, authentication or witness contract are
+required. Companion changes: dotfiles #91 and whiteboard-gas #48.
+
+The separate schema 2 browser CIT uses the exact pinned source commits from
+those merged PRs and the existing synthetic local witnessed fixture; the prior v1 CIT
+is retained. The test fixture is the actual Faceboard 1.0.5 idle board from
+`public/initial-boards.js` at commit `11b3f64093b703bec6df4a1b805517ca8feabf75`.

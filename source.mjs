@@ -75,7 +75,7 @@ export function createApp(env){
  installQueue(app);
   app.setStatus=text=>{ui.status.textContent=text;};
   let ticket=0,negotiation=null,mode=null;
-  app.disposeTransport=()=>{ticket++;negotiation?.abort();view.linked=false;};
+  app.disposeTransport=()=>{ticket++;negotiation?.abort();view.linked=false;renderer.stopAnimation();};
   window.addEventListener('pagehide',event=>{if(!event.persisted)app.disposeTransport();});
   app.activateTransport=async next=>{
    if(mode){io.location.reload();return;}

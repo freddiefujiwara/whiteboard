@@ -1510,3 +1510,27 @@ test('leaving the viewer cancels a pending network retry without enabling contro
  assert.equal(app.getState().linked,false);
  assert.equal(env.es,undefined);
 });
+
+test('animation clock: finite and infinite playback, text overlay transforms, resize, replacement and stop',async()=>{
+ const {createBoardRenderer}=await import('../board-renderer.mjs');
+ const env=makeEnv(),stage=env.document.getElementById('stage'),layer=env.document.getElementById('text-layer'),canvas=env.document.getElementById('board');
+ let next=0,frames=new Map();
+ env.window.requestAnimationFrame=cb=>{frames.set(++next,cb);return next;};
+ env.window.cancelAnimationFrame=id=>frames.delete(id);
+ const tick=t=>{const [id,cb]=frames.entries().next().value;frames.delete(id);cb(t);};
+ const r=createBoardRenderer(env,stage,layer);
+ const draw=async b=>{const s=r.prepare(b);r.paint(b,s.dimensions,await s.objects);};
+ const v2={schema:2,demo:true,objects:[{id:'t',type:'text',text:'Animated',x:10,y:20,w:50,h:20,animation:{durationMs:100,iterations:1,keyframes:[{t:0,opacity:0},{t:100,opacity:1,translateX:50}]}}]};
+ r.fit();await draw(v2);
+ assert.equal(frames.size,1);assert.equal(layer.children[0].style.visibility,'hidden');
+ r.fit();assert.equal(frames.size,1);
+ tick(1000);tick(1050);assert.equal(layer.children[0].style.visibility,'visible');assert.match(layer.children[0].style.transform,/translate\(25px/);
+ tick(1100);assert.equal(frames.size,0);assert.match(layer.children[0].style.transform,/translate\(50px/);
+ await draw({...v2,objects:v2.objects.map(o=>({...o,animation:{...o.animation,iterations:'infinite'}}))});
+ tick(1200);tick(1250);assert.equal(frames.size,1);
+ stage.clientWidth=0;r.fit();tick(1300);assert.equal(frames.size,0);
+ stage.clientWidth=1200;r.fit();assert.equal(frames.size,1);
+ await draw(board);assert.equal(frames.size,0);
+ await draw(v2);assert.equal(frames.size,1);r.stopAnimation();assert.equal(frames.size,0);
+ assert.ok(canvas.calls.length);
+});
