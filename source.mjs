@@ -1,5 +1,5 @@
-import PptxGenJS from 'pptxgenjs';
 import {saveBoardAsPptx} from './pptx.mjs';
+import {createPptxLoader} from './pptx-loader.mjs';
 import {createBoardRenderer} from './board-renderer.mjs';
 import {createViewerAddress} from './viewer-history.mjs';
 import {installSession,installKeepAwake,installVersionCheck,stripLegacyMeasure,installBannerActions} from './viewer-shell.mjs';
@@ -114,7 +114,7 @@ if(typeof document!=='undefined'&&document.getElementById('stage')){
  createApp({document,window,location,localStorage,fetch:window.fetch.bind(window),EventSource,ResizeObserver,Image,history,performance,DOMParser,
   setTimeout:window.setTimeout.bind(window),clearTimeout:window.clearTimeout.bind(window),
   setInterval:window.setInterval.bind(window),clearInterval:window.clearInterval.bind(window),
-  AbortSignal,negotiateTransport:negotiateProductionTransport,navigator:window.navigator,indexedDB:window.indexedDB,draftStore:window.indexedDB?createTextDraftStore(window.indexedDB,window.BOARD_ENDPOINT):null,crypto:window.crypto,PptxGenJS,saveBoardAsPptx,
+  AbortSignal,negotiateTransport:negotiateProductionTransport,navigator:window.navigator,indexedDB:window.indexedDB,draftStore:window.indexedDB?createTextDraftStore(window.indexedDB,window.BOARD_ENDPOINT):null,crypto:window.crypto,loadPptxLib:createPptxLoader({document,location,window}),saveBoardAsPptx,
   get google(){return window.google;}});
 }
 /* c8 ignore stop */

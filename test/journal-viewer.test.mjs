@@ -7,7 +7,7 @@ const board=text=>({schema:1,demo:true,objects:[{id:'t',type:'text',x:10,y:10,w:
 const first='1'.repeat(64),second='2'.repeat(64),gen='a'.repeat(64);
 function el(id=''){return {id,hidden:true,disabled:false,style:{},attrs:{},listeners:{},children:[],value:'',scrollHeight:40,
  addEventListener(k,f){this.listeners[k]=f;},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},replaceChildren(...c){this.children=c;},append(...c){this.children.push(...c);},appendChild(c){c.parentNode=this;this.children.push(c);},focus(){},select(){},setSelectionRange(a,b){this.selection=[a,b];},remove(){this.removed=true;},blur(){this.listeners.blur?.();}};}
-async function setup({route=null,canWrite=true,legacyDrafts=false,legacyEntries=[],emptyStart=false,windowNavigator=false,initialHistoryGate=null}={}){
+async function setup({route=null,canWrite=true,legacyDrafts=false,legacyEntries=[],emptyStart=false,windowNavigator=false,initialHistoryGate=null,authorityConfirm=false}={}){
  const b1=board('old'),b2=board('latest');let rows=[{id:first,version:1,order:1,board:b1,contentId:await historyId(b1)},{id:second,version:1,order:2,board:b2,contentId:await historyId(b2)}];
  if(emptyStart)rows=[];
  let seq=2,cursor=0,selected=second,pending=null,confirm=true,selection=null,failRead=false,submitMode='committed',sourceKind='distribution',badHistory=false,readGate=null,submitGate=null,historyGate=initialHistoryGate,afterPaint=null,missingHead=false;
@@ -29,11 +29,16 @@ async function setup({route=null,canWrite=true,legacyDrafts=false,legacyEntries=
   else rows=await Promise.all(rows.map(async r=>r.id===op.id?{...r,version:r.version+1,board:op.board,contentId:await historyId(op.board)}:r));
   seq++;pending={op,status:'committed',receipt:{seq},committedDigest:seq.toString(16).padStart(64,'0')};notify(pending);return pending;
  },retry:async()=>{requests.push('retry');return pending;},acknowledge:async id=>{requests.push(['ack',id]);pending=null;notify(null);},eventsUrl:()=>'/events'};
- const dispose=installJournalViewer(app,view.realtime,{authority:'https://example.invalid',scope:'c',generation:gen},{makeClient:(env,session,verified,cb)=>{notify=cb;return client;},legacyDrafts,legacyEntries});
+ let authority=null;
+ const verified={authority:'https://example.invalid',scope:'c',generation:gen,...(authorityConfirm?{confirmed:false}:{})};
+ const confirmAuthority=authorityConfirm?()=>new Promise((resolve,reject)=>{authority={resolve,reject};}):undefined;
+ const dispose=installJournalViewer(app,view.realtime,verified,{makeClient:(env,session,verified,cb)=>{notify=cb;return client;},legacyDrafts,legacyEntries,...(confirmAuthority?{confirmAuthority}:{})});
  await waitFor(()=>Boolean(es));
  function tap(id='t',pointerType='touch'){const target=el('wb-text-'+id);target.firstChild={};ui.textLayer.listeners.click({target,pointerType});return target;}
  const flush=async()=>{await tick();await queue;await tick();};
- return {app,ui,view,window,document,requests,paints,addresses,timers,intervals,store,es,dispose,tap,flush,setSelection:v=>selection=v,setConfirm:v=>confirm=v,setFail:v=>failRead=v,setMissingHead:v=>missingHead=v,setAfterPaint:v=>afterPaint=v,setReadGate:v=>readGate=v,setHistoryGate:v=>historyGate=v,setSubmitGate:v=>submitGate=v,setSubmit:v=>submitMode=v,setSource:v=>{sourceKind=v;},setBadHistory:v=>{badHistory=v;},corrupt:(id)=>{rows=rows.map(r=>r.id===id?{...r,contentId:'f'.repeat(64),version:r.version+1}:r);seq++;},setPending:v=>{pending=v;notify(v);},layout:refreshLayout,external:async(text)=>{const b=board(text);rows=await Promise.all(rows.map(async r=>r.id===second?{...r,version:r.version+1,board:b,contentId:await historyId(b)}:r));seq++;}};
+ const resolveAuthority=async()=>{authority.resolve({confirmed:true});await tick();};
+ const rejectAuthority=async()=>{authority.reject(Error('通信方式を確認できません'));await tick();};
+ return {app,ui,view,window,document,requests,paints,addresses,timers,intervals,store,es,dispose,tap,flush,resolveAuthority,rejectAuthority,setSelection:v=>selection=v,setConfirm:v=>confirm=v,setFail:v=>failRead=v,setMissingHead:v=>missingHead=v,setAfterPaint:v=>afterPaint=v,setReadGate:v=>readGate=v,setHistoryGate:v=>historyGate=v,setSubmitGate:v=>submitGate=v,setSubmit:v=>submitMode=v,setSource:v=>{sourceKind=v;},setBadHistory:v=>{badHistory=v;},corrupt:(id)=>{rows=rows.map(r=>r.id===id?{...r,contentId:'f'.repeat(64),version:r.version+1}:r);seq++;},setPending:v=>{pending=v;notify(v);},layout:refreshLayout,external:async(text)=>{const b=board(text);rows=await Promise.all(rows.map(async r=>r.id===second?{...r,version:r.version+1,board:b,contentId:await historyId(b)}:r));seq++;}};
 }
 test('journal controller verified history, local/remote cursors, individual missing link, delete selection and empty tail',async()=>{
  const f=await setup();
@@ -252,4 +257,47 @@ test('old text draft copy is visible in unified viewer without any mutation or r
  assert.equal(f.ui.heldOutput.hidden,false);assert.deepEqual(JSON.parse(f.ui.heldOutput.value),[{kind:'legacy-text-recovery',draft}]);
  assert.equal(f.ui.deleteButton.disabled,true);assert.ok(!f.requests.some(x=>Array.isArray(x)&&x[0]==='submit'));
  f.dispose();assert.deepEqual(draft.steps[0].board,board('held old draft'));
+});
+
+test('a slow GAS confirmation never delays the first paint and keeps every write closed until it agrees',async()=>{
+ const f=await setup({authorityConfirm:true});
+ // The figure is on screen while the authority confirmation is still pending.
+ assert.equal(f.view.currentId,second);assert.ok(f.paints.length>=1);
+ assert.equal(f.ui.deleteButton.disabled,true);
+ assert.equal(f.ui.textSync.hidden,false);
+ assert.equal(f.ui.textStatus.textContent,'通信方式を確認中：閲覧のみ');
+ // Deleting and text editing stay closed: no operation is prepared.
+ await f.ui.deleteButton.listeners.click();
+ assert.ok(!f.requests.some(r=>Array.isArray(r)&&r[0]==='submit'));
+ f.setSelection({isCollapsed:true});f.tap();
+ assert.equal(f.tap().children.length,0);
+ await f.resolveAuthority();
+ assert.equal(f.ui.deleteButton.disabled,false);
+ assert.equal(f.ui.textSync.hidden,true);
+ assert.equal(f.ui.textStatus.textContent,'');
+});
+test('three busy GAS answers leave the figure readable and stop only the writes',async()=>{
+ const f=await setup({authorityConfirm:true});
+ assert.equal(f.view.currentId,second);
+ await f.rejectAuthority();
+ assert.equal(f.view.currentId,second);
+ assert.equal(f.ui.deleteButton.disabled,true);
+ assert.equal(f.ui.textStatus.textContent,'通信方式を確認できません：閲覧のみ');
+ assert.equal(f.ui.status.textContent,'通信方式を確認できません：閲覧のみ');
+ await f.ui.deleteButton.listeners.click();
+ assert.ok(!f.requests.some(r=>Array.isArray(r)&&r[0]==='submit'));
+ // Reading keeps working: a further refresh still paints the live figure.
+ await f.app.poll();await f.flush();
+ assert.equal(f.view.currentId,second);
+ f.dispose();
+});
+
+test('a confirmation that settles after the viewer is gone changes nothing',async()=>{
+ const a=await setup({authorityConfirm:true});
+ a.dispose();await a.resolveAuthority();
+ assert.notEqual(a.ui.status.textContent,'通信方式を確認できません：閲覧のみ');
+ const b=await setup({authorityConfirm:true});
+ b.dispose();await b.rejectAuthority();
+ assert.notEqual(b.ui.status.textContent,'通信方式を確認できません：閲覧のみ');
+ assert.equal(b.ui.deleteButton.disabled,true);
 });

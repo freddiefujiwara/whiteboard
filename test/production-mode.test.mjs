@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {negotiateLegacyFixtureTransport,negotiateProductionTransport,productionJournal} from '../transport-mode.mjs';
+import {negotiateLegacyFixtureTransport,negotiateProductionTransport,confirmTransportAuthority,productionJournal} from '../transport-mode.mjs';
 import {createUnifiedJournalClient} from '../unified-journal-client.mjs';
 import {webcrypto} from 'node:crypto';
 
@@ -200,39 +200,120 @@ test('journal post with unresponsive distributor and GAS retains local operation
  assert.equal(result.pending.status,'local');assert.equal(result.label,'端末保存済・配信待ち');assert.equal(p.status().pending.op.opId,result.pending.op.opId);
 });
 
-test('startup retries transient network and gateway failures within the existing two-retry budget',async()=>{
+test('startup asks the distributor first and confirms the GAS authority afterwards, in that order',async()=>{
  const {env}=fixture('unified',generation),calls=[];
- const confirmed=()=>Response.json({ok:true,mode:'unified',generation,scope});
- env.fetch=async(url,opts)=>{
-  calls.push(url);assert.equal(JSON.parse(opts.body).action,'transport_mode');
+ env.fetch=async(url,o)=>{calls.push([url,JSON.parse(o.body).action]);return Response.json({ok:true,mode:'unified',generation,scope});};
+ const verified=await negotiateProductionTransport(env,session,new AbortController().signal,{retryTransient:true});
+ assert.equal(verified.mode,'unified');assert.equal(verified.confirmed,false);
+ // The figure can be drawn on the distributor answer alone; nothing is stored yet.
+ assert.deepEqual(calls,[[session.endpoint,'transport_mode']]);
+ assert.equal(env.localStorage.getItem('wb-transport-authority:'+authority),null);
+ const confirmed=await confirmTransportAuthority(env,session,verified,new AbortController().signal);
+ assert.equal(confirmed.confirmed,true);assert.equal(confirmed.generation,generation);
+ assert.deepEqual(calls,[[session.endpoint,'transport_mode'],[authority,'transport_mode']]);
+ assert.deepEqual(JSON.parse(env.localStorage.getItem('wb-transport-authority:'+authority)),{generation,scope});
+});
+test('startup retries transient distributor failures within the existing two-retry budget and falls back to GAS only when it is unreachable',async()=>{
+ const {env}=fixture('unified',generation),calls=[];
+ env.fetch=async url=>{calls.push(url);
   if(calls.length===1)throw Error('network');
   if(calls.length===2)return new Response(null,{status:502});
-  if(calls.length===4)return new Response(null,{status:504});
-  return confirmed();
- };
+  return Response.json({ok:true,mode:'unified',generation,scope});};
  assert.equal((await negotiateProductionTransport(env,session,new AbortController().signal,{retryTransient:true})).mode,'unified');
- assert.deepEqual(calls,[authority,authority,authority,session.endpoint,session.endpoint]);
+ assert.deepEqual(calls,[session.endpoint,session.endpoint,session.endpoint]);
  calls.length=0;
- env.fetch=async url=>{calls.push(url);return calls.length===1?Response.json({ok:false,error:'busy'}):new Response(null,{status:503});};
+ env.fetch=async url=>{calls.push(url);return new Response(null,{status:503});};
  await assert.rejects(negotiateProductionTransport(env,session,undefined,{retryTransient:true}),/通信方式/);
- assert.deepEqual(calls,[authority,authority,authority]);
+ assert.deepEqual(calls,[session.endpoint,session.endpoint,session.endpoint,authority,authority,authority]);
+});
+test('three busy GAS answers stop only the writes; the distributor answer already painted the figure',async()=>{
+ const {env}=fixture('unified',generation),calls=[];
+ env.fetch=async url=>{calls.push(url);return url===session.endpoint?Response.json({ok:true,mode:'unified',generation,scope}):Response.json({ok:false,error:'busy'});};
+ const verified=await negotiateProductionTransport(env,session);
+ assert.equal(verified.confirmed,false);
+ await assert.rejects(confirmTransportAuthority(env,session,verified,undefined),/通信方式/);
+ assert.deepEqual(calls,[session.endpoint,authority,authority,authority]);
+ assert.equal(env.localStorage.getItem('wb-transport-authority:'+authority),null);
+ // A generation swap or a downgrade from the authority is refused as well.
+ for(const answer of [{ok:true,mode:'unified',generation:'b'.repeat(64),scope},{ok:true,mode:'legacy',generation:null,scope},{ok:true,mode:'frozen',generation:null,scope}]){
+  env.fetch=async url=>url===session.endpoint?Response.json({ok:true,mode:'unified',generation,scope}):Response.json(answer);
+  const proof=await negotiateProductionTransport(env,session);
+  await assert.rejects(confirmTransportAuthority(env,session,proof,undefined),/通信方式/);
+  assert.equal(env.localStorage.getItem('wb-transport-authority:'+authority),null);
+ }
+});
+test('the confirmation only accepts the proof it issued and never trusts a foreign one',async()=>{
+ const {env}=fixture('unified',generation);
+ env.fetch=async()=>Response.json({ok:true,mode:'unified',generation,scope});
+ const proof=await negotiateProductionTransport(env,session);
+ // A copy is not the proof the negotiation issued.
+ await assert.rejects(confirmTransportAuthority(env,session,{...proof}),/統一通信/);
+ // A confirmed proof cannot be confirmed twice, and the session binding must hold.
+ const confirmed=await confirmTransportAuthority(env,session,proof);
+ await assert.rejects(confirmTransportAuthority(env,session,confirmed),/統一通信/);
+ await assert.rejects(confirmTransportAuthority(env,{...session,viewToken:'x'.repeat(40)},{...proof}),/統一通信/);
 });
 test('opt-in startup retry does not repeat rejected or malformed capability responses',async()=>{
  const {env}=fixture('unified',generation);
  for(const response of [()=>Response.json({ok:false,error:'forbidden'},{status:403}),()=>Response.json({ok:false,error:'forbidden'}),()=>Response.json({ok:true,mode:'frozen',generation:null,scope}),()=>Response.json({ok:true,mode:'unified',generation,scope:'invalid'}),()=>new Response('<html>invalid</html>')]){
   const calls=[];env.fetch=async url=>{calls.push(url);return response();};
   await assert.rejects(negotiateProductionTransport(env,session,undefined,{retryTransient:true}));
-  assert.deepEqual(calls,[authority]);
+  assert.deepEqual(calls,[session.endpoint]);
  }
  const controller=new AbortController(),calls=[];
  env.fetch=async url=>{calls.push(url);controller.abort();return new Response(null,{status:503});};
  await assert.rejects(negotiateProductionTransport(env,session,controller.signal,{retryTransient:true}),/中止/);
  await assert.rejects(negotiateProductionTransport(env,session,controller.signal,{retryTransient:true}),/中止/);
- assert.deepEqual(calls,[authority]);
+ assert.deepEqual(calls,[session.endpoint]);
  const networkAbort=new AbortController();
  env.fetch=async()=>{networkAbort.abort();throw Error('aborted');};
  await assert.rejects(negotiateProductionTransport(env,session,networkAbort.signal,{retryTransient:true}),/中止/);
  const bodyAbort=new AbortController();
  env.fetch=async()=>({ok:true,async json(){bodyAbort.abort();return {ok:true,mode:'unified',generation,scope};}});
  await assert.rejects(negotiateProductionTransport(env,session,bodyAbort.signal,{retryTransient:true}),/中止/);
+});
+
+test('the distributor answer alone must be a valid unified generation and never contradict a stored one',async()=>{
+ const f=fixture('unified',generation);
+ f.env.fetch=async()=>Response.json({ok:true,mode:'unified',generation,scope});
+ f.env.localStorage.setItem('wb-transport-authority:'+authority,JSON.stringify({generation,scope}));
+ const proof=await negotiateProductionTransport(f.env,{...session,authority});
+ assert.equal(proof.generation,generation);assert.equal(proof.confirmed,false);
+ await assert.rejects(negotiateProductionTransport(f.env,{...session,authority:'https://other.example.invalid/exec'}),/認証済み通信先/);
+ f.env.localStorage.setItem('wb-transport-authority:'+authority,JSON.stringify({generation:'b'.repeat(64),scope}));
+ await assert.rejects(negotiateProductionTransport(f.env,session),/通信方式/);
+ f.env.localStorage.setItem('wb-transport-authority:'+authority,JSON.stringify({generation,scope:'d'.repeat(64)}));
+ await assert.rejects(negotiateProductionTransport(f.env,session),/通信方式/);
+});
+test('loopback startup marks a synthetic proof and still waits for the authority',async()=>{
+ const f=fixture('unified',generation);
+ const local={endpoint:'http://127.0.0.1:1234/live',viewToken:session.viewToken,authority:'http://127.0.0.1:1234/gas'};
+ f.env.location={href:'http://127.0.0.1:1234/whiteboard/'};f.env.window.BOARD_ENDPOINT=local.authority;
+ f.env.fetch=async()=>Response.json({ok:true,mode:'unified',generation,scope});
+ const proof=await negotiateProductionTransport(f.env,local);
+ assert.equal(proof.synthetic,true);assert.equal(proof.confirmed,false);
+});
+test('a confirmation that cannot store the generation stays closed',async()=>{
+ const f=fixture('unified',generation);
+ f.env.fetch=async()=>Response.json({ok:true,mode:'unified',generation,scope});
+ const proof=await negotiateProductionTransport(f.env,session);
+ f.env.localStorage.setItem=()=>{};
+ await assert.rejects(confirmTransportAuthority(f.env,session,proof),/保存/);
+});
+test('an unconfirmed journal opens reads only while no stored generation contradicts it',async()=>{
+ const f=fixture('unified',generation);
+ f.env.fetch=async()=>Response.json({ok:true,mode:'unified',generation,scope});
+ const proof=await negotiateProductionTransport(f.env,session);
+ assert.ok(productionJournal(f.env,session,proof));
+ f.env.localStorage.setItem('wb-transport-authority:'+authority,JSON.stringify({generation,scope}));
+ assert.ok(productionJournal(f.env,session,proof));
+ f.env.localStorage.setItem('wb-transport-authority:'+authority,JSON.stringify({generation:'b'.repeat(64),scope}));
+ assert.throws(()=>productionJournal(f.env,session,proof),/通信世代/);
+});
+
+test('a stored generation with a different scope is refused on the GAS path too',async()=>{
+ const f=fixture('unified',generation);
+ f.env.localStorage.setItem('wb-transport-authority:'+authority,JSON.stringify({generation,scope:'d'.repeat(64)}));
+ f.env.fetch=async url=>{if(url===session.endpoint)throw Error('offline');return Response.json({ok:true,mode:'unified',generation,scope});};
+ await assert.rejects(negotiateProductionTransport(f.env,session),/通信方式/);
 });

@@ -23,7 +23,7 @@ export function createMagicAdmin(env){
  });
  const startLogin=createGoogleLogin({
   getGoogle:()=>w.google,clientId:()=>w.GOOGLE_CLIENT_ID,button:()=>login,
-  callback:response=>authenticate(response),setTimeout,
+  callback:response=>authenticate(response),setTimeout,document:d,
   canStart:()=>configured&&!loginRendered,
   markStarted:()=>{loginRendered=true;},
  });

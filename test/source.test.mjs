@@ -65,6 +65,7 @@ function makeEnv(opts={}){
   Line:class{constructor(p,o){this.points=p;Object.assign(this,o);}},
   FabricImage:class{constructor(im,o){this.im=im;Object.assign(this,o);}},
   PptxGenJS:class{},
+  loadPptxLib:opts.loadPptxLib||(async()=>class{}),
   saveBoardAsPptx:opts.save||(async()=>{}),
   google:opts.google,indexedDB:opts.indexedDB,crypto:opts.crypto,navigator:opts.navigator,
  };
@@ -497,15 +498,16 @@ test('text layer keeps long and markup-like text as plain text',async()=>{
 });
 
 test('pptx save can be repeated and same build shows no update notice',async()=>{
- let saves=0;const build='a'.repeat(20);
+ let saves=0,loads=0;const build='a'.repeat(20);const lib=class LazyPptx{};
  const env=makeEnv({build,storage:{'wb-session':JSON.stringify({endpoint:'https://example.invalid/wb/',viewToken:'vt'})},
-  save:async()=>{saves++;}});
+  loadPptxLib:async()=>{loads++;return lib;},
+  save:async(_board,Pptx)=>{saves++;assert.equal(Pptx,lib,'the lazily loaded library is what converts the board');}});
  env.fetch=async(url,o)=>o?.body?{ok:true,json:async()=>({ok:true,rev:'1',board})}
   :{ok:true,text:async()=>`<meta name="whiteboard-build" content="${build}">`};
  createLegacyApp(env);await flush();
  await env.els['pptx-save'].listeners.click();
  await env.els['pptx-save'].listeners.click();
- assert.equal(saves,2);
+ assert.equal(saves,2);assert.equal(loads,2);
  assert.equal(env.els.status.textContent,'保存しました');
  assert.equal(env.els['update-board'].hidden,true);
 });
