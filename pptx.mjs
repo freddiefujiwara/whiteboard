@@ -7,7 +7,7 @@
 // the board at time 0: an animated element is placed in its t=0 state
 // (offset, scale, rotation, opacity and image), the same frame the viewer
 // shows, and never in a later keyframe.
-import {validateBoard,boardDimensions,staticAnimationState} from './vendor/board-json/index.mjs';
+import {validateBoard,boardDimensions,staticAnimationState} from 'board-json';
 export const SLIDE_W = 13.333;
 export const SLIDE_H = 7.5;
 const SCALE = SLIDE_W / 1200; // inches per logical unit (same for x and y)

@@ -1,6 +1,6 @@
 # whiteboard — 通話ホワイトボード（表示側・最小試作）
 
-Board JSON 共通ライブラリ（`vendor/board-json`、board-json のSHA固定版）の Canvas 描画で1枚の図をほぼ全画面に表示します。保存側は
+Board JSON 共通ライブラリ（npm の `board-json` を 1.0.1 に固定）の Canvas 描画で1枚の図をほぼ全画面に表示します。保存側は
 [whiteboard-gas](https://github.com/freddiefujiwara/whiteboard-gas) で、
 Google Driveの `API/whiteboard/board.json` を読み書きします。
 
@@ -27,7 +27,7 @@ GASのスクリプトプロパティと権限のある呼び出し側だけで�
   共通ライブラリが受け付ける schema 2（ellipse/polygon・アニメーション）も表示とPowerPoint保存はできますが、
   投稿での schema 2 有効化は別途承認後です。画像は外部URLではなく
   data URLで1ファイルに持ちます。
-  共通ライブラリの更新は `node scripts/sync-board-json.mjs <40桁SHA>` で、公開manifestのsha256照合後に `vendor/board-json/lock.json` ごと差し替えます。
+  共通ライブラリは npm の `board-json` を exact バージョン（現在 1.0.1）で依存に入れており、更新は package.json のバージョンを上げて lockfile を作り直します。
 - Googleスライド連携、PNG生成、閲覧ログインは試作の対象外です。
 
 ## 開発
